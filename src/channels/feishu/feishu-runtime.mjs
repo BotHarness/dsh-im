@@ -743,6 +743,7 @@ export class FeishuRuntime {
       ? AbortSignal.any([signal, this.#abortController.signal])
       : this.#abortController.signal;
     let finalFenceError;
+    let dispatched = false;
     const response = await waitForFeishuOperation((operationSignal) => {
       // The waiter queues the SDK operation; recheck caller authorization here,
       // with no asynchronous gap before the native effect.
@@ -754,6 +755,7 @@ export class FeishuRuntime {
         finalFenceError = error;
         throw error;
       }
+      dispatched = true;
       return this.#client.im.v1.message.create({
         params: { receive_id_type: receiveIdType },
         data: {
@@ -769,7 +771,10 @@ export class FeishuRuntime {
     }).catch(error => {
       // A fence callback can synchronously abort the waiter before throwing its
       // typed refusal. Preserve that pre-dispatch result; no SDK call occurred.
-      throw finalFenceError ?? error;
+      if (finalFenceError !== undefined) throw finalFenceError;
+      if (dispatched)
+        throw Object.assign(new Error('send-result-unknown', { cause: error }), { code: 'send-result-unknown' });
+      throw error;
     });
     if (response?.code && response.code !== 0) {
       const error = new Error(`Feishu proactive delivery failed: ${response.msg || response.code}`);

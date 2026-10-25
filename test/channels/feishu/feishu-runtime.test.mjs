@@ -601,7 +601,7 @@ for (const cause of ['caller', 'runtime']) {
     const sending = runtime.sendProactiveText({ kind: 'user', route: { openId: 'ou_owner' } }, 'cancel me', {
       signal: controller.signal,
     });
-    const rejected = assert.rejects(sending, { name: 'AbortError' });
+    const rejected = assert.rejects(sending, { code: 'send-result-unknown' });
     await entered.promise;
     if (cause === 'caller') controller.abort();
     else await runtime.stop();

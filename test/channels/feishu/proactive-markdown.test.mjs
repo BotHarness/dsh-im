@@ -115,7 +115,7 @@ test('Markdown rejection and uncertain network failure do not retry as plain tex
   assert.equal(sends.length, 1);
   respondWith(() => { throw new Error('Fixture network timeout after possible acceptance'); });
   await assert.rejects(service.send('fixture-bot', 'group', text, { format: 'markdown' }), {
-    code: 'delivery-failed',
+    code: 'send-result-unknown',
   });
   assert.equal(sends.length, 2);
   assert.ok(sends.every((payload) => payload.data.msg_type === 'interactive'));
