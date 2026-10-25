@@ -5485,7 +5485,7 @@ test('bridge does not expose internal error details in a Feishu failure reply', 
   await bridge.waitForIdle();
 
   assert.equal(sent.length, 1);
-  assert.match(sent[0], /任务未完成，暂时无法确定原因/);
+  assert.match(sent[0], /任务结果尚未确认.*不要立即重复提交/);
   assert.match(sent[0], /错误码：INTERNAL_UNKNOWN；参考号：MF-[A-F0-9]{8}$/);
   assert.doesNotMatch(sent[0], /secret-shaped-internal-detail|private\/path/);
   assert.equal(status.lastError, status.lastMessageError.message);
@@ -5493,6 +5493,8 @@ test('bridge does not expose internal error details in a Feishu failure reply', 
   const diagnostic = logs.find(([label]) => label.includes(status.lastMessageError.referenceId))?.[1];
   assert.equal(diagnostic?.code, 'INTERNAL_UNKNOWN');
   assert.equal(diagnostic?.referenceId, status.lastMessageError.referenceId);
+  assert.equal(diagnostic?.details.submissionState, 'unknown');
+  assert.equal(diagnostic?.sessionId, 'session-existing');
   assert.ok(Array.isArray(diagnostic?.errors));
   assert.doesNotMatch(JSON.stringify(logs), /secret-shaped-internal-detail|private\/path/);
 });
@@ -6456,6 +6458,17 @@ test('workspace titles flow through both cards, refreshes, and path-based dropdo
   await send('/workspacelist');
   const list = buttonsFromCard(sent.at(-1).content).filter((button) => callbackAction(button).startsWith('workspace:'));
   assert.deepEqual(list.map((button) => button.text.content), ['1. 交流区（当前）', '2. 策略研究']);
+  // Merged command: the bare /workspace and /ws open the same picker card.
+  for (const alias of ['/ws', '/workspace']) {
+    await send(alias);
+    const aliased = buttonsFromCard(sent.at(-1).content)
+      .filter((button) => callbackAction(button).startsWith('workspace:'));
+    assert.deepEqual(
+      aliased.map((button) => button.text.content),
+      ['1. 交流区（当前）', '2. 策略研究'],
+      alias,
+    );
+  }
   await send('2');
   assert.deepEqual(selected, [paths[1], paths[0]]);
 
@@ -10324,6 +10337,49 @@ function stepCardClient() {
   };
 }
 
+test('step card panel settings apply on the next live update and the finished card still collapses', async (t) => {
+  const fixture = stateFixture();
+  const { client, interactiveCreates, patches, text } = stepCardClient();
+  const ready = deferred();
+  const finish = deferred();
+  let update;
+  const bridge = new FeishuHarnessBridge({
+    client, channel: stepPushChannel(), state: fixture.state, status: bridgeStatus(),
+    allowedSenderOpenIds: new Set(['ou_user']), stepPush: true, stepPushMode: 'streaming_card',
+    stepPushClock: stepPushClockFixture().stepPushClock,
+    stepCardPanels: { thinkingExpanded: true, toolsExpanded: false },
+    harness: stepPushHarness(async (_sessionId, _text, options) => {
+      update = options.onUpdate;
+      await update({ type: 'assistant-message', step: 0, text: '正在检查' });
+      await update({ type: 'tool', name: 'bash', arguments: '{"command":"echo first"}' });
+      ready.resolve();
+      await finish.promise;
+      return '最终结果';
+    }),
+  });
+  t.after(() => finish.resolve());
+  const latest = () => patches.at(-1)?.content ?? interactiveCreates.at(-1);
+  const panels = () => latest()?.body.elements.filter((element) => element.tag === 'collapsible_panel') ?? [];
+  const accepted = bridge.accept(event('om_panels_live', '验证面板'));
+  await ready.promise;
+  await eventually(() => panels().length === 2);
+  assert.deepEqual(panels().map((panel) => panel.expanded), [true, false]);
+  const count = interactiveCreates.length + patches.length;
+  bridge.setStepCardPanels({ thinkingExpanded: false, toolsExpanded: true });
+  assert.equal(interactiveCreates.length + patches.length, count, 'changing preferences sends no extra message');
+  await update({ type: 'tool', name: 'bash', arguments: '{"command":"echo second"}' });
+  await eventually(() => patches.length + interactiveCreates.length > count);
+  assert.deepEqual(panels().map((panel) => panel.expanded), [false, true]);
+  finish.resolve();
+  await accepted;
+  await bridge.waitForIdle();
+  assert.equal(interactiveCreates.length, 1);
+  assert.equal(panels()[0].expanded, false);
+  assert.deepEqual(panels()[0].elements.map((panel) => panel.expanded), [false, false]);
+  assert.match(JSON.stringify(latest()), /最终结果/);
+  assert.deepEqual(text, []);
+});
+
 test('step push streaming_card mode: one process card patched in place, answer sealed inside', async () => {
   const fixture = stateFixture();
   const streamCalls = [];
@@ -13466,5 +13522,48 @@ for (const scenario of ['final rewrite', 'shrink and regrow', 'unchanged draft']
     for (let n = 0; n < 6; n++) assert.equal(delivered.join('\n').split(`### FINAL_T${n}`).length - 1, 1);
     assert.match(delivered.at(-1), /_已完成_/);
     assert.deepEqual(fx.text, []);
+  });
+}
+
+for (const mode of ['text', 'stream', 'fallback']) {
+  test(`corrupt Session recovery sends a Feishu notice before the answer (${mode})`, async () => {
+    const fixture = stateFixture([['p2p:ou_user', 'corrupt-session']]);
+    const sent = [];
+    let created = 0;
+    const status = bridgeStatus();
+    const bridge = new FeishuHarnessBridge({
+      client: textClient(message => sent.push(message.text)),
+      ...(mode === 'text' ? {} : { channel: { stream: async (_chatId, input) => {
+        if (mode === 'fallback') throw new Error('stream unavailable');
+        await input.markdown({ setContent: async text => sent.push(text) });
+        return { messageId: 'om_stream' };
+      } } }),
+      state: fixture.state, status,
+      allowedSenderOpenIds: new Set(['ou_user']),
+      harness: {
+        ensureRunning: async () => {},
+        sessionExists: async id => {
+          if (id === 'corrupt-session') throw Object.assign(new Error('unreadable'), { code: 'session-unreadable' });
+          return true;
+        },
+        createSession: async () => { created++; return 'replacement-session'; },
+        ask: async (id, text) => {
+          assert.equal(id, 'replacement-session');
+          assert.equal(text, 'recovery test');
+          assert.equal(sent.length, 1);
+          assert.match(sent[0], /日志已损坏.*新会话/u);
+          return 'RECOVERY_OK';
+        },
+      },
+      logger: { warn() {} },
+    });
+    bridge.accept(event(`om_corrupt_${mode}`, 'recovery test'));
+    await bridge.waitForIdle();
+    assert.equal(created, 1);
+    assert.equal(fixture.sessions.get('p2p:ou_user'), 'replacement-session');
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1], 'RECOVERY_OK');
+    assert.equal(status.messagesReplied, 1);
+    assert.equal(status.lastError, null);
   });
 }
