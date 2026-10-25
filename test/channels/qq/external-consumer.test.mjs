@@ -258,3 +258,48 @@ test('consumer mutation cannot redirect QQ source proof and legacy replies retai
   assert.deepEqual(result, { sent: true, messageId: 'native-reply-id' });
   assert.equal(fx.bot().sent[0].target.targetId, 'app-scoped-group');
 });
+
+for (const timing of ['token', 'caller-fence']) {
+  test(`public QQ reply refuses lost receiver readiness at ${timing} and permits a fresh resumed reply`, async t => {
+    const fx = await fixture(t);
+    const fingerprint = (await fx.controller.describeDeliveryAccount(fx.botId)).account.fingerprint;
+    let route;
+    await fx.controller.consumeInbound(fx.botId, { expectedFingerprint: fingerprint,
+      onEvent: async event => { route = event.reply; return { accepted: true }; },
+    });
+    await fx.bot().deliver(mention());
+    const service = createDeliveryService();
+    service.registerAdapter(createDeliveryAdapter({ channel: 'qq', coreController: fx.controller,
+      workspaces: { has: id => id === fx.botId }, stateFor: async () => ({}),
+    }));
+    const bot = fx.bot();
+    let release;
+    let started;
+    const tokenStarted = new Promise(resolve => { started = resolve; });
+    if (timing === 'token') bot.api.getToken = async () => {
+      started();
+      return new Promise(resolve => { release = () => resolve('test-token'); });
+    };
+    const pending = service.replyChecked(fx.botId, route, 'reply', { expectedFingerprint: fingerprint,
+      receipt: true, beforeSend: () => {
+        if (timing === 'caller-fence') bot.emit('error', new Error('simulated gateway disconnect'));
+        return true;
+      },
+    });
+    const refused = assert.rejects(pending, { code: 'bot-not-connected' });
+    if (timing === 'token') {
+      await tokenStarted;
+      bot.emit('error', new Error('simulated gateway disconnect'));
+      release();
+    }
+    await refused;
+    assert.deepEqual(bot.sent, []);
+    bot.api.getToken = async () => 'test-token';
+    bot.emit('resumed');
+    const result = await service.replyChecked(fx.botId, route, 'fresh reply', {
+      expectedFingerprint: fingerprint, receipt: true,
+    });
+    assert.equal(result.sent, true);
+    assert.equal(bot.sent.length, 1);
+  });
+}
