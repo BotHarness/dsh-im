@@ -126,6 +126,7 @@ export class FeishuRuntime {
   #harness;
   #state;
   #contextEnhancement;
+  #groupHistory;
   #accessPolicy;
   #replyTimeoutMs;
   #connectTimeoutMs;
@@ -180,6 +181,7 @@ export class FeishuRuntime {
     harness,
     state,
     contextEnhancement,
+    groupHistory,
     accessPolicy,
     repair,
     replyTimeoutMs = 600000,
@@ -229,6 +231,7 @@ export class FeishuRuntime {
     this.#harness = harness;
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
+    this.#groupHistory = groupHistory;
     this.#accessPolicy = accessPolicy;
     this.#repair = repair ?? null;
     this.#replyTimeoutMs = replyTimeoutMs;
@@ -369,6 +372,8 @@ export class FeishuRuntime {
         harness: this.#harness,
         state: this.#state,
         contextEnhancement: this.#contextEnhancement,
+      groupHistory: this.#groupHistory,
+        groupHistoryScope: this.#domain,
         accessPolicy: this.#accessPolicy,
         status: this.#status,
         allowedSenderOpenIds: new Set(this.#ownerOpenIds),
@@ -705,6 +710,16 @@ export class FeishuRuntime {
       key: options.key, actor, validate: options.validate,
       chatId: actor, receiveIdType: 'open_id',
       send: (text) => this.sendProactiveText(target, text),
+    }, options);
+  }
+
+  async presentSessionSyncQuestion(target, interaction, options = {}) {
+    if (!this.#status.ready || !this.#bridge || target?.kind !== 'user') return false;
+    const actor = nonEmptyString(target.route?.openId);
+    if (!actor) return false;
+    return this.#bridge.presentSessionSyncQuestion(interaction, {
+      key: options.key, actor, validate: options.validate,
+      chatId: actor, receiveIdType: 'open_id', requiresMention: false,
     }, options);
   }
 

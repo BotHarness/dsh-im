@@ -11,6 +11,18 @@ import {
 
 const options = { referenceId: 'MF-TEST01', at: 123 };
 
+test('missing Sessions accept both RPC codes without changing the original error', () => {
+  for (const code of ['session-not-found', 'session/not-found']) {
+    const error = Object.freeze({ code, message: 'private session path' });
+    const failure = classifyMessageFailure(error, options);
+    assert.equal(failure.code, 'SESSION_NOT_FOUND');
+    assert.equal(failure.reason, 'SESSION_NOT_FOUND');
+    assert.match(failure.message, /\/new/u);
+    assert.doesNotMatch(JSON.stringify(failure), /private session path/u);
+    assert.equal(error.code, code);
+  }
+});
+
 test('unknown transport failures reuse normalized timeout and network evidence', () => {
   for (const [error, code, reason] of [
     [new DOMException('private timeout detail', 'TimeoutError'), 'REQUEST_TIMEOUT', 'timeout'],
@@ -136,6 +148,23 @@ test('failure reasons prefer explicit diagnostics and fall back to a safe RPC co
     const failure = classifyMessageFailure({ code }, options);
     assert.equal(failure.code, 'INTERNAL_UNKNOWN');
     assert.equal(failure.reason, 'INTERNAL_UNKNOWN');
+  }
+});
+
+test('gateway input validation failures reuse protocol guidance and retain their reason', (t) => {
+  const language = getImHostLanguage();
+  t.after(() => setImHostLanguage(language));
+  for (const locale of ['zh', 'en']) {
+    setImHostLanguage(locale);
+    const failure = classifyMessageFailure({
+      code: 'gateway/input-invalid', message: 'private boundary validation detail',
+    }, options);
+    assert.equal(failure.code, 'HARNESS_PROTOCOL');
+    assert.equal(failure.reason, 'GATEWAY_INPUT_INVALID');
+    assert.equal(failure.referenceId, options.referenceId);
+    assert.equal(failure.message, classifyMessageFailure({ code: 'harness-response-invalid' }, options).message);
+    assert.doesNotMatch(JSON.stringify(publicMessageFailure(failure)), /private boundary/);
+    assert.match(messageFailureText(failure), /HARNESS_PROTOCOL.*MF-TEST01/s);
   }
 });
 

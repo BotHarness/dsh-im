@@ -216,7 +216,7 @@ test('the composed host serves other real channels while Feishu is loading and a
   try {
     // Allow Cordis to enter its activation callback; Feishu stays gated.
     await new Promise(setImmediate);
-    assert.deepEqual([...f.routes.keys()].sort(), [...channels.map(({ id }) => `/${id}`), '/app-setup'].sort());
+    assert.deepEqual([...f.routes.keys()].sort(), [...channels.map(({ id }) => `/${id}`), '/app-setup', '/dsh-im-sidebar'].sort());
     assert.equal((await f.call('app-setup', 'setup.poll', { attemptId: 'missing' })).error.code, 'setup-expired');
     await allLoaded.promise;
     assert.equal((await f.call('feishu')).error.code, 'feishu-initializing');

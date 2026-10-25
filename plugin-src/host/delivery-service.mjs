@@ -21,6 +21,11 @@ const ADAPTER_METHODS = Object.freeze([
 ]);
 
 const DELIVERY_ERROR_CODES = new Set([
+  'ds-bot-unavailable',
+  'ds-bot-not-found',
+  'ds-bot-bound',
+  'ds-bot-private-required',
+  'ds-bot-binding-conflict',
   'bad-request',
   'account-unverified',
   'account-changed',
@@ -71,6 +76,14 @@ function botIdOf(value) {
 function targetIdOf(value) {
   if (typeof value !== 'string' || !TARGET_ID_PATTERN.test(value)) {
     throw deliveryError('bad-request', 'Invalid target id');
+  }
+  return value;
+}
+
+function conversationKeyOf(value) {
+  if (typeof value !== 'string' || !value || value.length > 1_024
+    || value.trim() !== value || /[\u0000-\u001f\u007f]/u.test(value)) {
+    throw deliveryError('bad-request', 'Invalid private conversation');
   }
   return value;
 }
@@ -134,8 +147,9 @@ export class DeliveryService {
   appSetup;
   #adapters = new Map();
   #unavailableSessionSyncChannels;
+  dsBot;
 
-  constructor({ unavailableSessionSyncChannels = [], logger } = {}) {
+  constructor({ unavailableSessionSyncChannels = [], logger, dsBot } = {}) {
     this.appSetup = new AppSetupService({ describeBot: id => this.describeBot(id), logger });
     if (!Array.isArray(unavailableSessionSyncChannels)
       || unavailableSessionSyncChannels.some((channel) => (
@@ -144,6 +158,61 @@ export class DeliveryService {
       throw new TypeError('unavailableSessionSyncChannels must contain valid channel ids');
     }
     this.#unavailableSessionSyncChannels = new Set(unavailableSessionSyncChannels);
+    this.dsBot = dsBot;
+  }
+
+  async listDsBotSessions() {
+    const ids = new Set();
+    for (const { adapter } of this.#adapters.values()) {
+      if (!this.#supportsSessionSync(adapter)) continue;
+      for (const binding of await adapter.listDsBotBindings?.() ?? []) ids.add(binding.dsBotId);
+    }
+    if (!ids.size) return [];
+    const result = await this.dsBot?.status();
+    if (result?.state !== 'ready') return [];
+    // Only current, bound sessions and public appearance; no private routes,
+    // account configuration, conversation contents, or historical parts.
+    return result.bots.filter((bot) => ids.has(bot.id)).map(({ sessionId, id, name, color, avatar }) => ({
+      sessionId,
+      bot: { id, name, ...(color ? { color } : {}), ...(avatar ? { avatar } : {}) },
+    }));
+  }
+
+  async dsBotStatus(botId) {
+    const adapter = await this.#adapterFor(botIdOf(botId));
+    const result = this.#supportsSessionSync(adapter)
+      ? await this.dsBot?.status() ?? { state: 'unavailable', bots: [] }
+      : { state: 'remote', bots: [] };
+    return {
+      state: result.state,
+      bots: result.bots.map(({ id, name, color, avatar }) => ({
+        id, name, ...(color ? { color } : {}), ...(avatar ? { avatar } : {}),
+      })),
+      conversations: await adapter.listDsBotConversations?.(botId) ?? [],
+    };
+  }
+
+  async bindDsBot(botId, conversationKey, dsBotId) {
+    const id = botIdOf(botId);
+    const adapter = await this.#adapterFor(id);
+    if (!this.#supportsSessionSync(adapter) || !adapter.bindDsBot) {
+      throw deliveryError('ds-bot-unavailable');
+    }
+    try {
+      return await adapter.bindDsBot(id, conversationKeyOf(conversationKey), botIdOf(dsBotId));
+    } catch (error) {
+      throw publicOperationError(error);
+    }
+  }
+
+  async unbindDsBot(botId, conversationKey) {
+    const id = botIdOf(botId);
+    const adapter = await this.#adapterFor(id);
+    try {
+      return await adapter.unbindDsBot(id, conversationKeyOf(conversationKey));
+    } catch (error) {
+      throw publicOperationError(error);
+    }
   }
 
   registerAdapter(value) {
@@ -291,6 +360,48 @@ export class DeliveryService {
     return targets;
   }
 
+  /** Offer a question to one unambiguous bound private chat, like synced approvals. */
+  async presentSessionSyncQuestion(sessionId, interaction, options = {}) {
+    const { signal } = options;
+    const targets = await this.listSessionSyncTargets(sessionId);
+    if (signal?.aborted || targets.length === 0) return false;
+    const candidates = new Map();
+    let unresolvedTarget = false;
+    for (const target of targets) {
+      try {
+        const adapter = await this.#adapterFor(target.botId);
+        if (typeof adapter.describeSessionSyncQuestionTarget !== 'function') {
+          unresolvedTarget = true;
+          continue;
+        }
+        const info = await adapter.describeSessionSyncQuestionTarget(target.botId, target.targetId, sessionId);
+        candidates.set(JSON.stringify([target.channel, target.botId, info.conversationKey]), { adapter, target });
+      } catch {
+        unresolvedTarget = true;
+      }
+    }
+    if (signal?.aborted) return false;
+    if (!unresolvedTarget && candidates.size === 1) {
+      const { adapter, target } = candidates.values().next().value;
+      try {
+        if (await adapter.presentSessionSyncQuestion?.(target.botId, target.targetId, sessionId, interaction, options)) {
+          return true;
+        }
+      } catch (error) {
+        if (!signal?.aborted) console.warn('[dsh-im] synced question unavailable:', error?.code ?? error?.name);
+      }
+    }
+    if (!signal?.aborted) {
+      const results = await Promise.allSettled(targets.map((target) => this.sendSessionSyncText(
+        target.botId, target.targetId, sessionId, t('本会话有问题等待回答，请在桌面端回答。'), { signal },
+      )));
+      if (results.every((result) => result.status === 'rejected')) {
+        console.warn('[dsh-im] synced question notice could not be delivered');
+      }
+    }
+    return false;
+  }
+
   /** Offer one existing bound private chat the same approval the Host is awaiting. */
   async presentSessionSyncApproval(sessionId, interaction, { signal, completion } = {}) {
     const targets = (await this.listSessionSyncTargets(sessionId))
@@ -344,11 +455,12 @@ export class DeliveryService {
     return false;
   }
 
-  async sendSessionSyncText(botId, targetId, sessionId, text, { signal } = {}) {
+  async sendSessionSyncText(botId, targetId, sessionId, text, { signal, format = 'plain' } = {}) {
     const id = botIdOf(botId);
     const targetKey = targetIdOf(targetId);
     if (typeof sessionId !== 'string' || !sessionId
-      || typeof text !== 'string' || !text.trim()) {
+      || typeof text !== 'string' || !text.trim()
+      || (format !== 'plain' && format !== 'markdown')) {
       throw deliveryError('bad-request', 'Invalid session sync delivery');
     }
     cancellation(signal);
@@ -357,7 +469,7 @@ export class DeliveryService {
       throw deliveryError('session-sync-unavailable', 'Session sync is unavailable');
     }
     try {
-      await adapter.sendSessionSyncText(id, targetKey, sessionId, text, { signal });
+      await adapter.sendSessionSyncText(id, targetKey, sessionId, text, { signal, format });
       return { sent: true };
     } catch (error) {
       if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
