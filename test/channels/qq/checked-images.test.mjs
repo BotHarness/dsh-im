@@ -285,3 +285,13 @@ for (const timing of ['token', 'caller-fence']) {
     assert.equal(bot.sent.length, 1);
   });
 }
+
+test('checked QQ image requires a caller fence before uploading', async t => {
+  const fx = await fixture(t, { production: true });
+  await fx.bot().deliver(mention());
+  await assert.rejects(fx.service.externalFileChecked(fx.botId, fx.admitted[0].reply,
+    { id: 'result', name: 'result.png', bytes: png, mediaType: 'image/png' },
+    { ...fx.options, reply: true, beforeSend: undefined }), { code: 'bad-request' });
+  assert.equal(fx.bot().uploads.length, 0);
+  assert.equal(fx.bot().sent.length, 0);
+});
