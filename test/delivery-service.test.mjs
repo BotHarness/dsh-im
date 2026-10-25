@@ -276,8 +276,19 @@ test('DeliveryService exposes and revalidates local Session sync without changin
   );
   assert.deepEqual(syncCalls, [
     ['set', 'bot_one', 'direct', true],
-    ['send', 'bot_one', 'direct', 'session-one', 'hello', { signal: undefined }],
+    ['send', 'bot_one', 'direct', 'session-one', 'hello', { signal: undefined, format: 'plain' }],
   ]);
+  const signal = new AbortController().signal;
+  await service.sendSessionSyncText('bot_one', 'direct', 'session-one', '**answer**', { signal, format: 'markdown' });
+  assert.deepEqual(syncCalls.at(-1), ['send', 'bot_one', 'direct', 'session-one', '**answer**', { signal, format: 'markdown' }]);
+  const sent = syncCalls.length;
+  for (const format of ['html', '', null, false]) {
+    await assert.rejects(service.sendSessionSyncText('bot_one', 'direct', 'session-one', 'answer', { format }), { code: 'bad-request' });
+  }
+  await assert.rejects(service.sendSessionSyncText('bot_one', 'direct', 'session-one', 'answer', {
+    format: 'markdown', signal: AbortSignal.abort(),
+  }), { code: 'cancelled' });
+  assert.equal(syncCalls.length, sent);
 });
 
 test('DeliveryService marks explicit remote Harness channels unavailable for Session sync', async () => {
@@ -488,6 +499,31 @@ function approvalAdapter(channel, keys, { present = async () => true } = {}) {
     presentSessionSyncApproval: async (...args) => { offers.push(args); return present(...args); },
   });
   return { adapter, offers, notices };
+}
+
+for (const scenario of ['aliases', 'multiple-chats', 'unresolved', 'unsupported', 'failed']) {
+  test(`synced questions: ${scenario} routes to one private chat or sends a desktop notice`, async () => {
+    const service = createDeliveryService();
+    const keys = scenario === 'multiple-chats' ? ['p2p:a', 'p2p:b'] : ['p2p:a', 'p2p:a'];
+    const { adapter, notices } = approvalAdapter('feishu', keys);
+    const offered = [];
+    adapter.describeSessionSyncQuestionTarget = (_bot, id) => {
+      if (scenario === 'unresolved' && id === 'target1') throw new Error('binding unavailable');
+      return { conversationKey: keys[Number(id.slice(6))] };
+    };
+    if (scenario !== 'unsupported') adapter.presentSessionSyncQuestion = async (...args) => {
+      offered.push(args);
+      return scenario !== 'failed';
+    };
+    service.registerAdapter(adapter);
+    assert.equal(await service.presentSessionSyncQuestion('session', { kind: 'question' }), scenario === 'aliases');
+    assert.equal(offered.length, ['aliases', 'failed'].includes(scenario) ? 1 : 0);
+    if (scenario === 'aliases') assert.equal(notices.length, 0);
+    else {
+      assert.equal(notices.length, 2);
+      assert.match(notices[0][3], /桌面端回答/);
+    }
+  });
 }
 
 for (const channel of ['feishu', 'weixin', 'dingtalk', 'wecom', 'wecom-app', 'qq', 'telegram', 'slack', 'discord', 'whatsapp', 'matrix']) {

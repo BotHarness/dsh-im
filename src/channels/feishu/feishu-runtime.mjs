@@ -126,6 +126,7 @@ export class FeishuRuntime {
   #harness;
   #state;
   #contextEnhancement;
+  #groupHistory;
   #accessPolicy;
   #replyTimeoutMs;
   #connectTimeoutMs;
@@ -180,6 +181,7 @@ export class FeishuRuntime {
     harness,
     state,
     contextEnhancement,
+    groupHistory,
     accessPolicy,
     repair,
     replyTimeoutMs = 600000,
@@ -229,6 +231,7 @@ export class FeishuRuntime {
     this.#harness = harness;
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
+    this.#groupHistory = groupHistory;
     this.#accessPolicy = accessPolicy;
     this.#repair = repair ?? null;
     this.#replyTimeoutMs = replyTimeoutMs;
@@ -369,6 +372,8 @@ export class FeishuRuntime {
         harness: this.#harness,
         state: this.#state,
         contextEnhancement: this.#contextEnhancement,
+      groupHistory: this.#groupHistory,
+        groupHistoryScope: this.#domain,
         accessPolicy: this.#accessPolicy,
         status: this.#status,
         allowedSenderOpenIds: new Set(this.#ownerOpenIds),
@@ -786,6 +791,16 @@ export class FeishuRuntime {
       throw Object.assign(new Error('send-permission-denied'), { code: 'send-permission-denied' });
     return this.sendProactiveText({kind: 'group', route: {chatId: conversationId}}, text,
       {...options, receipt: true});
+  }
+
+  async presentSessionSyncQuestion(target, interaction, options = {}) {
+    if (!this.#status.ready || !this.#bridge || target?.kind !== 'user') return false;
+    const actor = nonEmptyString(target.route?.openId);
+    if (!actor) return false;
+    return this.#bridge.presentSessionSyncQuestion(interaction, {
+      key: options.key, actor, validate: options.validate,
+      chatId: actor, receiveIdType: 'open_id', requiresMention: false,
+    }, options);
   }
 
   async sendProactiveText(target, text, { signal, format = 'plain', receipt = false, beforeSend } = {}) {
