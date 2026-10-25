@@ -336,4 +336,3 @@ test('checked QQ file requires a caller fence before uploading', async t => {
   assert.equal(fx.bot().uploads.length, 0);
   assert.equal(fx.bot().sent.length, 0);
 });
-
