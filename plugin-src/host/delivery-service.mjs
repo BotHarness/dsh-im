@@ -419,7 +419,10 @@ export class DeliveryService {
         return { id: value.id, kind: value.kind, name: value.name };
       });
       return { version: 1, conversations, hasMore: page.hasMore, ...(page.hasMore ? { cursor: page.cursor } : {}) };
-    } catch (error) { throw publicOperationError(error, 'provider-unavailable'); }
+    } catch (error) {
+      cancellation(options.signal);
+      throw publicOperationError(error, 'provider-unavailable');
+    }
   }
 
   async postConversationChecked(botId, conversationId, text, options = {}) {

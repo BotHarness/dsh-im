@@ -8,6 +8,8 @@ The same-Host public `dshIm` Service keeps `contractVersion: 1` and optionally a
 
 The consumer owns local authorization, blocks, quotas, durable conversation entries and its Outbox. Registration replacement, disposal and cancellation fence unstarted effects. A native acceptance receipt remains valid when disposal occurs after the effect.
 
-`sendChecked` for saved targets also accepts an optional synchronous `beforeSend` callback. When provided it must return `true`; callers that omit it retain existing behavior. The callback is checked again at the final Feishu native create boundary.
+`sendChecked` for saved targets also accepts an optional synchronous `beforeSend` callback. When provided it must return `true`; callers that omit it retain existing behavior. The callback is checked again at the final Feishu native create boundary. The Controller checks that it is still open before and after this callback, including the saved-target path; closing the Controller inside the callback prevents the native send.
 
 Platform references: [member group list](https://open.feishu.cn/document/server-docs/group/chat/list), [speaking permission](https://open.feishu.cn/document/server-docs/group/chat/get-3), [native send](https://open.feishu.cn/document/server-docs/im-v1/message/create). Missing platform scopes fail closed. Maintained-fork native QA and this modern upstream contribution have different revisions and DSH compatibility; one does not qualify the other.
+
+Native group discovery and speaking-permission reads use the existing bounded Feishu operation waiter. Caller cancellation releases their public operation and Controller transition without waiting for an SDK response that may never arrive; a later read result cannot send a message. These preflight reads retain the configured request timeout.

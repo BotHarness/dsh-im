@@ -720,8 +720,14 @@ export class FeishuRuntime {
     let setting;
     const seen = new Set();
     for (let page = 0; page < 10; page++) {
-      const response = await client.im.v1.chatModeration.get({path: {chat_id: conversationId},
-        params: {user_id_type: 'open_id', page_size: 100, ...(cursor ? {page_token: cursor} : {})}});
+      const response = await waitForFeishuOperation(() => client.im.v1.chatModeration.get({
+        path: {chat_id: conversationId},
+        params: {user_id_type: 'open_id', page_size: 100, ...(cursor ? {page_token: cursor} : {})},
+      }), {
+        signal: signal ? AbortSignal.any([signal, this.#abortController.signal]) : this.#abortController.signal,
+        timeoutMs: this.#requestTimeoutMs,
+        stage: 'group posting permission lookup',
+      });
       signal?.throwIfAborted();
       this.#abortController.signal.throwIfAborted();
       if (this.#client !== client) throw Object.assign(new Error('bot-not-connected'), { code: 'bot-not-connected' });
@@ -746,8 +752,13 @@ export class FeishuRuntime {
     signal?.throwIfAborted();
     if (!this.#status.ready || !this.#client)
       throw Object.assign(new Error('bot-not-connected'), { code: 'bot-not-connected' });
-    const response = await this.#client.im.v1.chat.list({params: {page_size: 100,
-      ...(cursor ? {page_token: cursor} : {})}});
+    const response = await waitForFeishuOperation(() => this.#client.im.v1.chat.list({
+      params: {page_size: 100, ...(cursor ? {page_token: cursor} : {})},
+    }), {
+      signal: signal ? AbortSignal.any([signal, this.#abortController.signal]) : this.#abortController.signal,
+      timeoutMs: this.#requestTimeoutMs,
+      stage: 'reachable group discovery',
+    });
     signal?.throwIfAborted();
     this.#abortController.signal.throwIfAborted();
     if (response?.code !== 0 || !Array.isArray(response.data?.items))

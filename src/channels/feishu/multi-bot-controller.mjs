@@ -749,7 +749,14 @@ export class MultiBotDshFeishuController {
         error.code = 'bot-not-connected';
         throw error;
       }
-      return runtime.sendProactiveText(target, text, options);
+      return runtime.sendProactiveText(target, text, checked ? { ...options, beforeSend: () => {
+        this.#assertOpen('provider-unavailable');
+        options.signal?.throwIfAborted();
+        const allowed = options.beforeSend === undefined || options.beforeSend() === true;
+        this.#assertOpen('provider-unavailable');
+        options.signal?.throwIfAborted();
+        return allowed;
+      } } : options);
     });
   }
 
