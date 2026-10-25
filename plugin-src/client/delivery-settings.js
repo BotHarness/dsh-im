@@ -3,10 +3,12 @@ import * as React from 'react';
 import { AccessPolicySettingsPage } from './access-policy-settings.js';
 import { BotGeneralSettingsPage } from './bot-general-settings.js';
 import { BotSettingsTabs } from './bot-settings-tabs.js';
+import { DsBotSettingsPage } from './ds-bot-settings.js';
 import { FeishuGroupSettingsPage } from './channels/feishu/group-settings.js';
 import { FeishuVoiceSettingsPage } from './channels/feishu/voice-settings.js';
 import { FeishuSlashPanelSettingsPage } from './channels/feishu/slash-panel-settings.js';
-import { h, isEnglish, localizeText } from './i18n.js';
+import { TelegramGroupTriggersSettings } from './channels/telegram/group-triggers-settings.js';
+import { h, imLocale, localizeTemplate, localizeText } from './i18n.js';
 
 export const DELIVERY_RPC_CHANNEL = '/dsh-im-delivery';
 
@@ -28,6 +30,7 @@ export const DELIVERY_ENDPOINTS = Object.freeze({
 export const BOT_SETTINGS_TABS = Object.freeze([
   Object.freeze({ id: 'general', label: '通用' }),
   Object.freeze({ id: 'delivery', label: '投递设置' }),
+  Object.freeze({ id: 'ds-bot', label: '绑定 DS Bot' }),
   Object.freeze({ id: 'access', label: '访问设置' }),
 ]);
 
@@ -38,8 +41,15 @@ export const FEISHU_BOT_SETTINGS_TABS = Object.freeze([
   Object.freeze({ id: 'voice', label: '语音交互' }),
 ]);
 
+export const TELEGRAM_BOT_SETTINGS_TABS = Object.freeze([
+  ...BOT_SETTINGS_TABS,
+  Object.freeze({ id: 'groups', label: '机器人群聊行为' }),
+]);
+
 export function botSettingsTabsForChannel(channel) {
-  return channel === 'feishu' ? FEISHU_BOT_SETTINGS_TABS : BOT_SETTINGS_TABS;
+  if (channel === 'feishu') return FEISHU_BOT_SETTINGS_TABS;
+  if (channel === 'telegram') return TELEGRAM_BOT_SETTINGS_TABS;
+  return BOT_SETTINGS_TABS;
 }
 
 const CHANNEL_DEFINITIONS = Object.freeze({
@@ -769,7 +779,7 @@ export function DeliveryTargetSettingsPage({
 
   return h('section', {
     className: 'dim-deliveryPage',
-    'aria-label': `${account.botName || definition.label}机器人设置`,
+    'aria-label': localizeTemplate('{name}机器人设置', { name: account.botName || definition.label }),
   },
   h('header', { className: 'dim-deliveryHeader' },
     h(DeliveryButton, { className: 'dim-deliveryBack', onClick: onBack }, '← 返回机器人列表')),
@@ -781,7 +791,11 @@ export function DeliveryTargetSettingsPage({
     'aria-labelledby': activeTabDomId,
   },
   activeTab.id === 'general'
-    ? h(BotGeneralSettingsPage, { key: account.botId, account, rpcCall: accessRpcCall })
+    ? h(BotGeneralSettingsPage, { key: `${channel}:${account.botId}`, channel, account, rpcCall: accessRpcCall })
+    : activeTab.id === 'ds-bot'
+    ? h(DsBotSettingsPage, {
+        key: account.botId, botId: account.botId, rpcCall: invoke,
+      })
     : activeTab.id === 'access'
     ? h(AccessPolicySettingsPage, {
         channel,
@@ -789,6 +803,12 @@ export function DeliveryTargetSettingsPage({
         rpcCall: accessRpcCall,
         onSaved: setAccessPolicy,
       })
+    : activeTab.id === 'groups' && channel === 'telegram'
+      ? h(TelegramGroupTriggersSettings, {
+          key: `${channel}:${account.botId}:groups`,
+          account,
+          rpcCall: accessRpcCall,
+        })
     : activeTab.id === 'group' && channel === 'feishu'
       ? h(FeishuGroupSettingsPage, {
           account,
@@ -813,7 +833,7 @@ export function DeliveryTargetSettingsPage({
         account.botName || '机器人设置'),
       h('a', {
         className: 'dim-deliveryDocsLink',
-        href: isEnglish() ? DELIVERY_DOCS_URL.en : DELIVERY_DOCS_URL.zh,
+        href: imLocale() === 'zh' ? DELIVERY_DOCS_URL.zh : DELIVERY_DOCS_URL.en,
         target: '_blank',
         rel: 'noopener noreferrer',
         'aria-label': '打开主动投递使用文档',
