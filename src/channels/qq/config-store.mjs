@@ -57,7 +57,7 @@ function normalizeBot(value) {
 }
 
 function normalizeDocument(value) {
-  if (!value || value.version !== 1 || !Array.isArray(value.bots)) return null;
+  if (!value || ![1, 2].includes(value.version) || !Array.isArray(value.bots)) return null;
   const bots = value.bots.map(normalizeBot);
   if (bots.some((bot) => bot === null)) return null;
   const ids = new Set();
@@ -69,7 +69,8 @@ function normalizeDocument(value) {
     appIds.add(bot.appId);
     refs.add(bot.secretRef);
   }
-  return Object.freeze({ version: 1, bots: Object.freeze(bots) });
+  const version = value.version === 2 || bots.some(bot => bot.consumerMode === 'external-consumer') ? 2 : 1;
+  return Object.freeze({ version, bots: Object.freeze(bots) });
 }
 
 export class QqConfigStore {
@@ -83,8 +84,11 @@ export class QqConfigStore {
 
   async load() {
     try {
-      const normalized = normalizeDocument(JSON.parse(await readFile(this.#path, 'utf8')));
+      const document = JSON.parse(await readFile(this.#path, 'utf8'));
+      const normalized = normalizeDocument(document);
       if (!normalized) throw new Error('dsh-im QQ config contains invalid bot data');
+      // Earlier external-consumer candidates wrote v1; fence rollback before activation.
+      if (normalized.version !== document.version) await this.#write(normalized);
       this.#value = normalized;
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
@@ -153,7 +157,9 @@ export class QqConfigStore {
     const operation = this.#writeQueue.then(async () => {
       const bots = [...this.#value.bots];
       result = mutator(bots);
-      const document = Object.freeze({ version: 1, bots: Object.freeze(bots) });
+      // Once external ownership is persisted, an old reader must keep refusing the file.
+      const version = this.#value.version === 2 || bots.some(bot => bot.consumerMode === 'external-consumer') ? 2 : 1;
+      const document = Object.freeze({ version, bots: Object.freeze(bots) });
       await this.#write(document);
       this.#value = document;
     });

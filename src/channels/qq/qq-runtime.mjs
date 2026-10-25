@@ -145,9 +145,21 @@ export class QqRuntime {
     return this.#externalBridge.qualify(route, signal);
   }
 
-  replyChecked(route, text, options) {
-    if (!this.#externalBridge) throw qqRefusal('consumer-unavailable');
-    return this.#externalBridge.reply(route, text, options);
+  replyChecked(route, text, options = {}) {
+    const bridge = this.#externalBridge;
+    const bot = this.#bot;
+    if (!bridge) throw qqRefusal('consumer-unavailable');
+    const assertCurrent = () => {
+      if (!this.#status.ready || this.#bot !== bot || this.#externalBridge !== bridge
+        || this.#abortController?.signal.aborted) throw qqRefusal('bot-not-connected');
+    };
+    assertCurrent();
+    return bridge.reply(route, text, { ...options, beforeSend: () => {
+      assertCurrent();
+      const permitted = options.beforeSend === undefined || options.beforeSend() === true;
+      assertCurrent();
+      return permitted;
+    } });
   }
 
   readSourceImage(route, attachment, options) {
