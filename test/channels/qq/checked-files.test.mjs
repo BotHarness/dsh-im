@@ -289,3 +289,50 @@ test('revoked QQ file upload never dispatches and a lost native file response re
   { code: 'reply-result-unknown' });
   assert.equal(fx.bot().sent.length, 1);
 });
+for (const timing of ['token', 'caller-fence']) {
+  test(`checked QQ file refuses receiver disconnect at ${timing} before native POST`, async t => {
+    const fx = await fixture(t, { production: true });
+    await fx.bot().deliver(mention());
+    const bot = fx.bot();
+    const route = fx.admitted[0].reply;
+    const file = { id: 'result', name: 'result.csv', bytes: input, mediaType: 'text/csv' };
+    let tokenAcquired = false;
+    if (timing === 'caller-fence') bot.api.getToken = async () => { tokenAcquired = true; return 'test-token'; };
+    let release;
+    let started;
+    const tokenStarted = new Promise(resolve => { started = resolve; });
+    if (timing === 'token') bot.api.getToken = async () => {
+      started();
+      return new Promise(resolve => { release = () => resolve('test-token'); });
+    };
+    const pending = fx.service.externalFileChecked(fx.botId, route, file, {
+      ...fx.options, reply: true, beforeSend: () => {
+        if (timing === 'caller-fence' && tokenAcquired) bot.emit('error', new Error('simulated receiver disconnect'));
+        return true;
+      },
+    });
+    const refused = assert.rejects(pending, { code: 'bot-not-connected' });
+    if (timing === 'token') {
+      await tokenStarted;
+      bot.emit('error', new Error('simulated receiver disconnect'));
+      release();
+    }
+    await refused;
+    assert.equal(bot.sent.length, 0);
+    bot.api.getToken = async () => 'test-token';
+    bot.emit('resumed');
+    const result = await fx.service.externalFileChecked(fx.botId, route, file, { ...fx.options, reply: true });
+    assert.equal(result.sent, true);
+    assert.equal(bot.sent.length, 1);
+  });
+}
+
+test('checked QQ file requires a caller fence before uploading', async t => {
+  const fx = await fixture(t, { production: true });
+  await fx.bot().deliver(mention());
+  await assert.rejects(fx.service.externalFileChecked(fx.botId, fx.admitted[0].reply,
+    { id: 'result', name: 'result.csv', bytes: input, mediaType: 'text/csv' },
+    { ...fx.options, reply: true, beforeSend: undefined }), { code: 'bad-request' });
+  assert.equal(fx.bot().uploads.length, 0);
+  assert.equal(fx.bot().sent.length, 0);
+});
