@@ -184,7 +184,8 @@ export function createImHostPlugin(internals = {}) {
       }
       try {
         startDelivery(ctx, deliveryService, { authority: config.rpcAuthority });
-        if (deliveryService.appSetup) installAppSetupRpc(ctx, deliveryService.appSetup, config.rpcAuthority);
+        if (deliveryService.appSetup) installAppSetupRpc(ctx, deliveryService.appSetup,
+          channelConfig(config, 'feishu', deliveryService).rpcAuthority);
       } catch (error) {
         logger.error?.('[dsh-im] failed to activate delivery management; continuing with channels', error);
       }

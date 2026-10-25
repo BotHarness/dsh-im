@@ -384,3 +384,56 @@ test('disposing a channel during initialization closes the late controller and r
     gate.resolve({ controller: {}, async close() { closed += 1; } });
   }
 });
+
+for (const [label, policy, allowed] of [
+  ['channel loopback', { feishu: { rpcAuthority: 'loopback' } }, false],
+  ['top-level loopback overrides channel trusted-host', { rpcAuthority: 'loopback', feishu: { rpcAuthority: 'trusted-host' } }, false],
+  ['top-level trusted-host overrides channel loopback', { rpcAuthority: 'trusted-host', feishu: { rpcAuthority: 'loopback' } }, true],
+  ['default trusted-host', {}, true],
+]) {
+  test(`composed Host setup uses Feishu management authority: ${label}`, async t => {
+    const f = await fixture(t);
+    let verifications = 0;
+    let credentialWrites = 0;
+    f.ctx.credentials.set = async () => { credentialWrites += 1; };
+    const config = Object.fromEntries(channels.map(({ id, key }) => [key, f.config(id, {
+      ...policy[key],
+      ...(id === 'feishu' ? { internals: {
+        verifyFeishuApp: async () => { verifications += 1; throw new Error('unexpected platform request'); },
+      } } : {}),
+    })]));
+    if (policy.rpcAuthority !== undefined) config.rpcAuthority = policy.rpcAuthority;
+    const internals = Object.fromEntries([
+      'installUpdateRpc', 'installInboundTtlRpc', 'installDeliveryRpc', 'installDeliveryHttp',
+      'installSessionSyncCoordinator', 'installHostLanguage', 'installHostLanguageRpc',
+    ].map(name => [name, () => {}]));
+    const fiber = f.start(createImHostPlugin(internals).apply, config);
+    await fiber.await();
+    const headers = { host: '192.168.1.100:3080', origin: 'http://192.168.1.100:3080' };
+    const setup = f.routes.get('/app-setup').handler;
+    const native = f.routes.get('/feishu').handler;
+    if (allowed) {
+      assert.equal((await native('connection.status', {}, undefined, headers)).ok, true);
+      assert.equal((await setup('setup.start', { channel: 'feishu' }, undefined, headers)).ok, true);
+      return;
+    }
+    await assert.rejects(native('connection.status', {}, undefined, headers), /HTTP 403/);
+    await assert.rejects(setup('setup.start', { channel: 'feishu' }, undefined, headers), /HTTP 403/);
+    // All 32 slots remain available: the rejected LAN request created no attempt.
+    const attempts = [];
+    for (let index = 0; index < 32; index += 1) {
+      const started = await setup('setup.start', { channel: 'feishu' });
+      assert.equal(started.ok, true);
+      attempts.push(started.value.attemptId);
+    }
+    assert.equal((await setup('setup.start', { channel: 'feishu' })).error.code, 'setup-limit');
+    await assert.rejects(setup('setup.credentials', {
+      attemptId: attempts[0], appId: 'cli_test_authority', appSecret: 'synthetic-test-secret', domain: 'lark',
+    }, undefined, headers), /HTTP 403/);
+    assert.equal((await setup('setup.poll', { attemptId: attempts[0] })).value.state, 'credentials');
+    assert.equal(verifications, 0);
+    assert.equal(credentialWrites, 0);
+    const store = await new (channels.find(channel => channel.id === 'feishu').Store)(config.feishu.configPath).load();
+    assert.deepEqual(store.list(), []);
+  });
+}
