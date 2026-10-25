@@ -144,15 +144,20 @@ export class QqRuntime {
   }
 
   replyChecked(route, text, options = {}) {
+    return this.#replyWithRuntimeFence('reply', route, text, options);
+  }
+
+  #replyWithRuntimeFence(method, route, payload, options = {}) {
     const bridge = this.#externalBridge;
     const bot = this.#bot;
     if (!bridge) throw qqRefusal('consumer-unavailable');
+    if (method !== 'reply' && typeof options.beforeSend !== 'function') throw qqRefusal('bad-request');
     const assertCurrent = () => {
       if (!this.#status.ready || this.#bot !== bot || this.#externalBridge !== bridge
         || this.#abortController?.signal.aborted) throw qqRefusal('bot-not-connected');
     };
     assertCurrent();
-    return bridge.reply(route, text, { ...options, beforeSend: () => {
+    return bridge[method](route, payload, { ...options, beforeSend: () => {
       assertCurrent();
       const permitted = options.beforeSend === undefined || options.beforeSend() === true;
       assertCurrent();
@@ -171,8 +176,7 @@ export class QqRuntime {
   }
 
   replyFileChecked(route, file, options) {
-    if (!this.#externalBridge) throw qqRefusal('consumer-unavailable');
-    return this.#externalBridge.replyFile(route, file, options);
+    return this.#replyWithRuntimeFence('replyFile', route, file, options);
   }
 
   async sendConnectionTest(text) {
