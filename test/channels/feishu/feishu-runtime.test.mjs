@@ -576,9 +576,9 @@ for (const phase of ['user echo', 'final fallback']) {
     emitTurn(2);
     t.mock.timers.tick(15_000);
     await coordinator.whenIdle();
-    assert.ok(delivered.includes('[DSH 助手]\nanswer 1'));
-    assert.ok(delivered.includes('[DSH 助手]\nanswer 2'));
-    assert.ok(FakeClient.sent.some(request => JSON.parse(request.data.content).text === '[DSH 助手]\nanswer 2'));
+    assert.ok(delivered.includes('[DSH 助手]\n\nanswer 1'));
+    assert.ok(delivered.includes('[DSH 助手]\n\nanswer 2'));
+    assert.ok(FakeClient.sent.some(request => JSON.parse(request.data.content).text === '[DSH 助手]\n\nanswer 2'));
     const sent = FakeClient.sent.length;
     pending.resolve({ code: 0 });
     await new Promise(resolve => setImmediate(resolve));
@@ -601,7 +601,7 @@ for (const cause of ['caller', 'runtime']) {
     const sending = runtime.sendProactiveText({ kind: 'user', route: { openId: 'ou_owner' } }, 'cancel me', {
       signal: controller.signal,
     });
-    const rejected = assert.rejects(sending, { name: 'AbortError' });
+    const rejected = assert.rejects(sending, { code: 'send-result-unknown' });
     await entered.promise;
     if (cause === 'caller') controller.abort();
     else await runtime.stop();

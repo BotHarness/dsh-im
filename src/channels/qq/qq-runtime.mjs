@@ -13,6 +13,7 @@ import { createQqBridgeStatus, QqHarnessBridge } from './qq-bridge.mjs';
 import { isQqMessageAddressed, normalizeQqMentions } from './qq-mention.mjs';
 import { QqExternalConsumer, qqRefusal, verifiedQqAccount } from './external-consumer.mjs';
 import { postQqText } from './external-post.mjs';
+import { sendMarkdownReply } from './markdown-reply.mjs';
 
 function timeoutError() {
   const error = new Error('QQ WebSocket did not become ready in time');
@@ -39,6 +40,7 @@ export class QqRuntime {
   #harness;
   #state;
   #contextEnhancement;
+  #groupHistory;
   #accessPolicy;
   #logger;
   #diagnostics;
@@ -66,6 +68,7 @@ export class QqRuntime {
     harness,
     state,
     contextEnhancement,
+    groupHistory,
     accessPolicy,
     logger = console,
     replyTimeoutMs = 600_000,
@@ -85,6 +88,7 @@ export class QqRuntime {
     this.#harness = harness;
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
+    this.#groupHistory = groupHistory;
     this.#accessPolicy = accessPolicy;
     this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'qq', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
@@ -143,9 +147,21 @@ export class QqRuntime {
     return this.#externalBridge.qualify(route, signal);
   }
 
-  replyChecked(route, text, options) {
-    if (!this.#externalBridge) throw qqRefusal('consumer-unavailable');
-    return this.#externalBridge.reply(route, text, options);
+  replyChecked(route, text, options = {}) {
+    const bridge = this.#externalBridge;
+    const bot = this.#bot;
+    if (!bridge) throw qqRefusal('consumer-unavailable');
+    const assertCurrent = () => {
+      if (!this.#status.ready || this.#bot !== bot || this.#externalBridge !== bridge
+        || this.#abortController?.signal.aborted) throw qqRefusal('bot-not-connected');
+    };
+    assertCurrent();
+    return bridge.reply(route, text, { ...options, beforeSend: () => {
+      assertCurrent();
+      const permitted = options.beforeSend === undefined || options.beforeSend() === true;
+      assertCurrent();
+      return permitted;
+    } });
   }
 
   readSourceImage(route, attachment, options) {
@@ -195,7 +211,7 @@ export class QqRuntime {
     }, options);
   }
 
-  async sendProactiveText(target, text, { signal, expectedFingerprint, beforeSend, verifyAccount } = {}) {
+  async sendProactiveText(target, text, { signal, format = 'plain', expectedFingerprint, beforeSend, verifyAccount } = {}) {
     if (expectedFingerprint !== undefined) {
       const bot = this.#bot;
       const bridge = this.#externalBridge;
@@ -250,10 +266,17 @@ export class QqRuntime {
       throw error;
     }
     signal?.throwIfAborted();
-    return this.#bot.sendText({
+    const replyTarget = {
       scope: target.kind === 'user' ? 'c2c' : 'group',
       targetId: nativeId,
-    }, text);
+    };
+    if (format === 'markdown') {
+      await sendMarkdownReply(this.#bot, replyTarget, text, {
+        logger: this.#logger, signal, requireComplete: true,
+      });
+      return { sent: true };
+    }
+    return this.#bot.sendText(replyTarget, text);
   }
 
   async start() {
@@ -337,6 +360,7 @@ export class QqRuntime {
       harness: this.#harness,
       state: this.#state,
       contextEnhancement: this.#contextEnhancement,
+      groupHistory: this.#groupHistory,
       accessPolicy: this.#accessPolicy,
       status: this.#status,
       logger: this.#logger,
