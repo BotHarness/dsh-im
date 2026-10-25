@@ -14,8 +14,9 @@
  * without button callbacks.
  */
 
-import { posix, win32 } from 'node:path';
 import { t } from '../shared/i18n.mjs';
+import { workspaceLabels } from '../shared/workspace-labels.mjs';
+import { normalizeFeishuStepCardPanels } from './step-push-mode.mjs';
 
 export const MENU_PAGE_SIZE = 10;
 
@@ -94,50 +95,6 @@ function cleanTitle(value) {
 
 function safeTitle(value) {
   return cleanTitle(value) || t('暂无标题');
-}
-
-const WORKSPACE_LABEL_LENGTH = 22;
-
-/** Display labels only: paths and their snapshot order remain the callback identity. */
-function workspaceLabels(paths, titles = {}) {
-  const entries = paths.map((path) => {
-    const api = /^[a-z]:[\\/]|^\\\\/iu.test(path) ? win32 : posix;
-    const normalized = api.normalize(path);
-    const name = cleanTitle(api.basename(normalized) || api.parse(normalized).root);
-    const base = (typeof titles[path] === 'string' && cleanTitle(titles[path])) || name;
-    return {
-      api, base, label: base, parent: api.dirname(normalized),
-      context: base === name ? '' : api.basename(normalized),
-    };
-  });
-  const counts = () => {
-    const result = new Map();
-    for (const { label } of entries) result.set(label, (result.get(label) ?? 0) + 1);
-    return result;
-  };
-  // Grow only ambiguous path suffixes; stop at the root even if display text collides.
-  for (;;) {
-    const repeated = counts();
-    let changed = false;
-    for (const entry of entries) {
-      if (repeated.get(entry.label) < 2 || entry.parent === null) continue;
-      const { api, parent } = entry;
-      entry.context = api.join(api.basename(parent) || parent, entry.context);
-      entry.label = `${entry.base} · ${cleanTitle(entry.context)}`;
-      const next = api.dirname(parent);
-      entry.parent = next === parent ? null : next;
-      changed = true;
-    }
-    if (!changed) break;
-  }
-  for (const entry of entries) {
-    const chars = Array.from(entry.label);
-    if (chars.length > WORKSPACE_LABEL_LENGTH) {
-      entry.label = `${chars.slice(0, 11).join('')}…${chars.slice(-10).join('')}`;
-    }
-  }
-  const repeated = counts();
-  return entries.map(({ label }) => ({ label, numbered: repeated.get(label) > 1 }));
 }
 
 function cardWith(headerText, elements) {
@@ -1000,15 +957,16 @@ export const STEP_STREAM_CARD_MAX_BYTES = 24_000;
  * Build one streaming step card from the accumulated process blocks:
  *   { kind: 'message', text }         — interim note / warning / context line
  *   { kind: 'tools', lines: string[] } — tool-call summary panel
- * `status`: 'running' keeps panels expanded and ends with an italic status
+ * `status`: 'running' uses the configured panel expansion and ends with an italic status
  * line; 'completed' / 'stopped' collapse the panels and swap the status text;
  * 'sealed' is an overflow spill chunk with no status line at all. Finished
  * turns (and sealed spill chunks) merge every tool/thinking panel into one
  * collapsed "process details" panel so the sealed card stays compact.
  */
 
-export function stepStreamCard(rawBlocks, { status = 'running' } = {}) {
+export function stepStreamCard(rawBlocks, { status = 'running', stepCardPanels } = {}) {
   const running = status === 'running';
+  const panels = normalizeFeishuStepCardPanels(stepCardPanels);
   const elements = [];
   const panelElements = [];
   for (const block of Array.isArray(rawBlocks) ? rawBlocks : []) {
@@ -1021,10 +979,8 @@ export function stepStreamCard(rawBlocks, { status = 'running' } = {}) {
         title: block.kind === 'tools'
           ? t('🛠️ 工具摘要（{count}）', { count })
           : t('💭 思考过程（{count}）', { count }),
-        // Tool summaries stay visible while the turn runs; thinking notes
-        // remain folded at all times. Finished turns keep both panels but
-        // tuck them inside one collapsed "process details" wrapper.
-        expanded: block.kind === 'tools' && running,
+        // Finished turns keep both panels inside the collapsed details wrapper.
+        expanded: running && (block.kind === 'tools' ? panels.toolsExpanded : panels.thinkingExpanded),
       });
       if (running) elements.push(panel);
       else panelElements.push(panel);
@@ -1265,6 +1221,7 @@ export function splitStepStreamCardBlocks(
   blocks,
   limit = STEP_STREAM_CARD_MAX_BYTES,
   maxTables = STEP_STREAM_CARD_MAX_TABLES,
+  stepCardPanels,
 ) {
   // A single block can carry more tables than a card accepts — one short answer
   // with six small tables — and splitting only between blocks cannot help. Each
@@ -1277,7 +1234,7 @@ export function splitStepStreamCardBlocks(
   const chunks = [];
   let current = [];
   for (const block of list) {
-    const tooLarge = Buffer.byteLength(stepStreamCard([...current, block]), 'utf8') > limit;
+    const tooLarge = Buffer.byteLength(stepStreamCard([...current, block], { stepCardPanels }), 'utf8') > limit;
     const tooManyTables = stepStreamCardTableCount([...current, block]) > maxTables;
     if (current.length > 0 && (tooLarge || tooManyTables)) {
       chunks.push(current);
@@ -1291,8 +1248,8 @@ export function splitStepStreamCardBlocks(
 }
 
 /**
- * Interactive question card. When the question carries options, each option is
- * rendered as its own button; the selected option label is submitted via a
+ * Interactive question card. Each option is shown in wrapping body text with
+ * a short numbered button; the selected option label is submitted via a
  * card callback. Multi-select questions fall back to the plain-text flow (the
  * caller decides), because a multi-select needs a confirm step.
  * A resolvedText replaces the buttons when an image ends the question flow.
@@ -1313,18 +1270,22 @@ export function questionCard({ interactionId, header, question, detail, options,
 
   if (Array.isArray(options) && options.length > 0) {
     elements.push({ tag: 'hr' });
-    for (const option of options) {
+    for (const [optionIndex, option] of options.entries()) {
       const label = typeof option?.label === 'string' ? option.label : '';
       if (!label) continue;
       const description = typeof option?.description === 'string' && option.description.trim()
         ? option.description.trim()
         : '';
-      // Include the option description in the button so the user sees the full
-      // meaning (mirrors the text form "1. label — description").
-      const buttonText = description ? `${label}\n${description}` : label;
+      // Long button labels are clipped by Feishu. Keep the complete option in
+      // non-interactive body text, numbered like the text-reply fallback.
+      const number = optionIndex + 1;
+      elements.push({
+        tag: 'div',
+        text: plainText(`${number}. ${label}${description ? `\n${description}` : ''}`),
+      });
       // Action carries the question index so a stale card from a previous
       // question cannot be applied to the current one: answer:<interactionId>:<index>:<label>
-      elements.push(button(buttonText, `answer:${interactionId}:${index}:${label}`));
+      elements.push(button(t('选择 {number}', { number }), `answer:${interactionId}:${index}:${label}`));
     }
     // issue #162：自定义答案入口与 menuCard/steerCard 的「✏️ 更多 / 自定义…」
     // 对齐——文字流本就支持 custom 答案，卡片补上引导入口。
