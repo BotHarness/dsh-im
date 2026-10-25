@@ -51,3 +51,34 @@ test('QQ QR wrapper disables console output and identifies DeepSeek Harness', ()
     signal,
   });
 });
+
+// Exercise downgrade using the real upstream reader, not a duplicate version assertion.
+test('external QQ ownership is refused by the pre-consumer config reader after save and reload', async t => {
+  const { QqConfigStore: LegacyStore } = await import('../../fixtures/qq-config-store-upstream-v1.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'dsh-im-qq-downgrade-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'config.json');
+  const bot = { ...deriveQqBotIdentity('12345678'), appId: '12345678', ownerUserOpenid: 'owner' };
+  const store = await new QqConfigStore(path).load();
+  await store.save(bot);
+  assert.equal((await new LegacyStore(path).load()).list().length, 1);
+  await store.save({ ...bot, consumerMode: 'external-consumer' });
+  await assert.rejects(() => new LegacyStore(path).load(), /invalid bot data/);
+  const reloaded = await new QqConfigStore(path).load();
+  assert.equal(reloaded.get(bot.botId).consumerMode, 'external-consumer');
+  await reloaded.save({ ...reloaded.get(bot.botId), connectedAt: '2026-10-25T00:00:00.000Z' });
+  await assert.rejects(() => new LegacyStore(path).load(), /invalid bot data/);
+});
+
+test('loading an earlier version-1 external QQ config installs the downgrade guard', async t => {
+  const { writeFile } = await import('node:fs/promises');
+  const { QqConfigStore: LegacyStore } = await import('../../fixtures/qq-config-store-upstream-v1.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'dsh-im-qq-migration-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'config.json');
+  const bot = { ...deriveQqBotIdentity('12345678'), appId: '12345678', ownerUserOpenid: 'owner', consumerMode: 'external-consumer' };
+  await writeFile(path, JSON.stringify({ version: 1, bots: [bot] }));
+  const store = await new QqConfigStore(path).load();
+  assert.equal(store.get(bot.botId).consumerMode, 'external-consumer');
+  await assert.rejects(() => new LegacyStore(path).load(), /invalid bot data/);
+});

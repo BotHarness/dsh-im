@@ -1,5 +1,8 @@
+import { captureGroupHistory, groupHistoryEntry } from '../shared/group-history.mjs';
 import { extractConnectionEvidence, createConnectionDiagnostics, atConnectionStage } from '../shared/connection-error.mjs';
 import { splitMessageText } from '../shared/editable-message-stream.mjs';
+import { chunkMarkdownParts } from '../shared/markdown-chunks.mjs';
+import { createTextDeliveryBlock } from '../shared/semantic/delivery.mjs';
 import { t } from '../shared/i18n.mjs';
 import { SlackApi } from './slack-api.mjs';
 import { createSlackBridgeStatus, SlackHarnessBridge } from './slack-bridge.mjs';
@@ -165,7 +168,8 @@ export function normalizeSlackEvent(payload, botUserId, {
   if (!event || !payload?.event_id || !event.channel || !event.user || !event.ts) return null;
   const direct = event.type === 'message' && event.channel_type === 'im';
   const mentioned = event.type === 'app_mention';
-  if (!direct && !mentioned) return null;
+  const group = event.type === 'message' && ['channel', 'group'].includes(event.channel_type);
+  if (!direct && !mentioned && !group) return null;
   if ((event.subtype && event.subtype !== 'file_share') || event.bot_id || event.app_id) return null;
   const threadTs = String(event.thread_ts ?? event.ts);
   const replyTo = slackThreadReplyReference(event, loadReply);
@@ -350,6 +354,34 @@ export class SlackBotClient {
     return { providerMessageIds };
   }
 
+  async sendDelivery(target, value) {
+    const block = createTextDeliveryBlock(value);
+    if (block.format === 'plain') return this.sendText(target, block.text);
+    const providerMessageIds = [];
+    // Standard Markdown blocks have a 12,000-character payload limit.
+    for (const chunk of chunkMarkdownParts(block.text, SLACK_STREAM_CHUNK_LIMIT)) {
+      this.#signal?.throwIfAborted();
+      try {
+        const result = await this.#api.postMessage({
+          channelId: target.channelId, threadTs: target.threadTs,
+          text: chunk.markdown, format: 'markdown', signal: this.#signal,
+        });
+        if (typeof result?.ts === 'string' && result.ts) providerMessageIds.push(result.ts);
+      } catch (error) {
+        // Retry only a definite formatting rejection, never an ambiguous send.
+        if (this.#signal?.aborted || Number(error?.status) >= 500
+          || !['invalid_blocks', 'invalid_blocks_format', 'invalid_markdown']
+            .includes(error?.providerCode)) throw error;
+        this.#logger?.warn?.('[dsh-im:slack] Markdown rejected; sending this chunk as text');
+        if (chunk.plain) {
+          const result = await this.sendText(target, chunk.plain);
+          providerMessageIds.push(...result.providerMessageIds);
+        }
+      }
+    }
+    return { providerMessageIds };
+  }
+
   async addReaction(target, emoji, { signal } = {}) {
     const reactionKey = String(emoji ?? '').trim();
     await this.#api.addReaction({
@@ -409,6 +441,7 @@ export class SlackRuntime {
   #harness;
   #state;
   #contextEnhancement;
+  #groupHistory;
   #accessPolicy;
   #logger;
   #diagnostics;
@@ -435,6 +468,7 @@ export class SlackRuntime {
     harness,
     state,
     contextEnhancement,
+    groupHistory,
     accessPolicy,
     logger = console,
     replyTimeoutMs = 600_000,
@@ -452,6 +486,7 @@ export class SlackRuntime {
     this.#harness = harness;
     this.#state = state;
     this.#contextEnhancement = contextEnhancement;
+    this.#groupHistory = groupHistory;
     this.#accessPolicy = accessPolicy;
     this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'slack', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
@@ -635,7 +670,10 @@ export class SlackRuntime {
         });
         const bridge = this.#bridge;
         if (message && bridge) {
-          void bridge.accept(message).catch((error) => {
+          void captureGroupHistory(this.#groupHistory, message, groupHistoryEntry('slack', packet.payload, message, {
+            scope: this.#config.platformId.split(':')[0],
+          }), { logger: this.#logger })
+            .then(() => bridge.accept(message)).catch((error) => {
             if (generation !== this.#generation || this.#stopped) return;
             this.#logger.error?.(
               `[dsh-im:slack] bot ${this.#config.botId} message handling failed:`,
