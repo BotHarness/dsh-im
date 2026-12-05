@@ -1,4 +1,8 @@
+import { waitForConnectionOperation } from '../../../../src/channels/qq/connection-operation.mjs';
+import { extractConnectionEvidence } from '../../../../src/channels/shared/connection-error.mjs';
+
 const DEFAULT_RETRY_DELAYS_MS = Object.freeze([250, 1_000, 3_000, 5_000, 10_000, 30_000]);
+const RECONCILE_TIMEOUT_MS = 90_000;
 
 function retryDelays(value) {
   if (!Array.isArray(value) || value.length === 0) return [...DEFAULT_RETRY_DELAYS_MS];
@@ -12,10 +16,12 @@ export class ConnectionSupervisor {
   #logger;
   #retryDelays;
   #healthyIntervalMs;
+  #reconcileTimeoutMs;
   #setTimeout;
   #clearTimeout;
   #timer = null;
   #running = null;
+  #shutdown = new AbortController();
   #retryIndex = 0;
   #closed = false;
   #started = false;
@@ -28,6 +34,7 @@ export class ConnectionSupervisor {
     logger = console,
     retryDelaysMs,
     healthyIntervalMs = 15_000,
+    reconcileTimeoutMs = RECONCILE_TIMEOUT_MS,
     setTimeoutImpl = setTimeout,
     clearTimeoutImpl = clearTimeout,
   }) {
@@ -43,6 +50,7 @@ export class ConnectionSupervisor {
     this.#retryDelays = retryDelays(retryDelaysMs);
     this.#healthyIntervalMs = Number.isFinite(healthyIntervalMs) && healthyIntervalMs >= 0
       ? healthyIntervalMs : 15_000;
+    this.#reconcileTimeoutMs = reconcileTimeoutMs;
     this.#setTimeout = setTimeoutImpl;
     this.#clearTimeout = clearTimeoutImpl;
     this.#ready = new Promise((resolve) => {
@@ -66,6 +74,7 @@ export class ConnectionSupervisor {
     this.#closed = true;
     if (this.#timer !== null) this.#clearTimeout(this.#timer);
     this.#timer = null;
+    this.#shutdown.abort();
     await this.#running?.catch(() => undefined);
     this.#resolveReady?.(null);
     this.#resolveReady = null;
@@ -92,18 +101,29 @@ export class ConnectionSupervisor {
   }
 
   async #reconcile() {
+    let timer;
     try {
-      await this.#harness.ensureRunning();
-      if (this.#closed) return;
-      const status = await this.#controller.initialize();
-      if (this.#closed) return;
+      const deadline = new AbortController();
+      const signal = AbortSignal.any([deadline.signal, this.#shutdown.signal]);
+      const { configured } = this.#controller.status().totals;
+      // Initialization visits bots serially. Give each slot a full budget.
+      const timeoutMs = this.#reconcileTimeoutMs * Math.max(1, configured);
+      const timeout = Object.assign(new Error('QQ reconciliation timed out'), { code: 'reconcile-timeout' });
+      timer = this.#setTimeout(() => deadline.abort(timeout), timeoutMs);
+      timer?.unref?.();
+      const status = await waitForConnectionOperation(async () => {
+        await this.#harness.ensureRunning({ signal });
+        signal.throwIfAborted();
+        return this.#controller.initialize({ signal });
+      }, signal);
+      signal.throwIfAborted();
       this.#resolveReady?.(status);
       this.#resolveReady = null;
-      const { configured, connected } = status.totals;
-      if (connected < configured) {
+      const { configured: currentConfigured, connected } = status.totals;
+      if (connected < currentConfigured) {
         const delay = this.#retryDelays[Math.min(this.#retryIndex, this.#retryDelays.length - 1)];
         this.#retryIndex += 1;
-        this.#logger.warn?.(`[dsh-im:qq] ${connected}/${configured} bots connected; retrying in ${delay}ms`);
+        this.#logger.warn?.(`[dsh-im:qq] ${connected}/${currentConfigured} bots connected; retrying in ${delay}ms`);
         this.#schedule(delay);
         return;
       }
@@ -113,8 +133,11 @@ export class ConnectionSupervisor {
       if (this.#closed) return;
       const delay = this.#retryDelays[Math.min(this.#retryIndex, this.#retryDelays.length - 1)];
       this.#retryIndex += 1;
-      this.#logger.warn?.(`[dsh-im:qq] connection reconciliation failed; retrying in ${delay}ms`, error);
+      const phase = error?.code === 'reconcile-timeout' ? 'reconcile-timeout' : 'reconcile-failed';
+      this.#logger.warn?.(`[dsh-im:qq] ${phase}; retrying in ${delay}ms`, extractConnectionEvidence(error).details);
       this.#schedule(delay);
+    } finally {
+      if (timer !== undefined) this.#clearTimeout(timer);
     }
   }
 }

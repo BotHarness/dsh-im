@@ -13,11 +13,27 @@ import { QqExternalConsumer, qqRefusal, verifiedQqAccount } from './external-con
 import { postQqText } from './external-post.mjs';
 import { QqNativeGatewayDiagnostics } from './native-gateway-diagnostics.mjs';
 import { QqNativeTransportDiagnostics } from './native-transport-diagnostics.mjs';
+import { waitForConnectionOperation } from './connection-operation.mjs';
+
+const RECEIVER_STOP_TIMEOUT_MS = 2_000;
+const RECEIVER_DRAIN_TIMEOUT_MS = 5_000;
 
 function timeoutError() {
   const error = new Error('QQ WebSocket did not become ready in time');
   error.code = 'connect-timeout';
   return error;
+}
+
+async function finishWithin(task, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      task.then(() => true),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function createQqRuntimeStatus() {
@@ -44,6 +60,7 @@ export class QqRuntime {
   #diagnostics;
   #replyTimeoutMs;
   #connectTimeoutMs;
+  #drainTimeoutMs;
   #createBot;
   #typingMiddleware;
   #status = createQqRuntimeStatus();
@@ -72,6 +89,7 @@ export class QqRuntime {
     logger = console,
     replyTimeoutMs = 600_000,
     connectTimeoutMs = 20_000,
+    drainTimeoutMs = RECEIVER_DRAIN_TIMEOUT_MS,
     createBot = (options) => new QQBot(options),
     typingMiddleware = typingIndicator,
     externalConsumer,
@@ -92,6 +110,7 @@ export class QqRuntime {
     this.#logger = logger; this.#diagnostics = createConnectionDiagnostics({ channel: 'qq', logger });
     this.#replyTimeoutMs = replyTimeoutMs;
     this.#connectTimeoutMs = connectTimeoutMs;
+    this.#drainTimeoutMs = drainTimeoutMs;
     this.#createBot = createBot;
     this.#typingMiddleware = typingMiddleware;
     this.#externalConsumer = externalConsumer;
@@ -251,23 +270,46 @@ export class QqRuntime {
     }, text);
   }
 
-  async start() {
+  async start(signal) {
+    signal?.throwIfAborted();
     if (this.#status.ready && this.#bot) return this.status;
     if (this.#starting) return this.#starting;
-    this.#starting = this.#start().finally(() => {
+    this.#starting = this.#start(signal).finally(() => {
       this.#starting = null;
     });
     return this.#starting;
   }
 
-  async #start() {
+  async #start(callerSignal) {
     await this.stop();
+    callerSignal?.throwIfAborted();
+    const deadline = new AbortController();
+    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal;
+    const timer = setTimeout(() => deadline.abort(timeoutError()), this.#connectTimeoutMs);
+    try {
+      return await this.#connect(signal);
+    } catch (error) {
+      this.#status.ready = false;
+      this.#status.qqConnectionState = 'failed';
+      if (!callerSignal?.aborted) {
+        this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config.botId, automatic: true }).publicError;
+        this.#status.lastError = this.#status.error.message;
+      }
+      await this.stop();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #connect(signal) {
     this.#status.startedAt = new Date().toISOString();
     this.#status.qqConnectionState = 'connecting';
     this.#status.lastError = null; this.#status.error = null; this.#diagnostics.clear();
     delete this.#status.transportObservation;
     if (this.#config.consumerMode !== 'external-consumer')
-      await atConnectionStage('harness.check', () => this.#harness.ensureRunning());
+      await atConnectionStage('harness.check', () => waitForConnectionOperation(() => this.#harness.ensureRunning({ signal }), signal));
+    signal.throwIfAborted();
     this.#status.harnessReachable = true;
 
     const controller = new AbortController();
@@ -330,30 +372,26 @@ export class QqRuntime {
     }
     this.#bot = bot;
     if (this.#config.consumerMode === 'external-consumer' && this.#externalConsumer) {
-      try {
-        const nativeUser = await bot.api.get('/users/@me');
-        const account = verifiedQqAccount(this.#config.appId, nativeUser);
-        controller.signal.throwIfAborted();
-        gatewayDiagnostics = new QqNativeGatewayDiagnostics({ botId: this.#config.botId, account,
-          report: record => this.#logger.info?.('[dsh-im:qq] native gateway diagnostic', record) });
-        transportDiagnostics = new QqNativeTransportDiagnostics({ account,
-          report: record => this.#logger.info?.('[dsh-im:qq] native transport diagnostic', record) });
-        this.#externalBridge = new QqExternalConsumer({ bot, account, nativeUser, botId: this.#config.botId,
-          accept: this.#externalConsumer,
-          sourceImages: this.#sourceImages,
-          sourceFiles: this.#sourceFiles,
-          sourceVoiceTranscripts: this.#sourceVoiceTranscripts,
-          sourceVoiceAudio: this.#sourceVoiceAudio,
-          ordinaryText: this.#ordinaryText,
-          directMessages: this.#directMessages,
-          rateLimitRetryDelaysMs: this.#rateLimitRetryDelaysMs,
-          reportNativeObservation: record => this.#logger.info?.('[dsh-im:qq] native reply observation', record),
-          reportNativeFrame: record => this.#logger.info?.('[dsh-im:qq] native reply frame', record),
-        });
-      } catch (error) {
-        await this.stop();
-        throw error;
-      }
+      const nativeUser = await waitForConnectionOperation(() => bot.api.get('/users/@me'), signal);
+      const account = verifiedQqAccount(this.#config.appId, nativeUser);
+      signal.throwIfAborted();
+      controller.signal.throwIfAborted();
+      gatewayDiagnostics = new QqNativeGatewayDiagnostics({ botId: this.#config.botId, account,
+        report: record => this.#logger.info?.('[dsh-im:qq] native gateway diagnostic', record) });
+      transportDiagnostics = new QqNativeTransportDiagnostics({ account,
+        report: record => this.#logger.info?.('[dsh-im:qq] native transport diagnostic', record) });
+      this.#externalBridge = new QqExternalConsumer({ bot, account, nativeUser, botId: this.#config.botId,
+        accept: this.#externalConsumer,
+        sourceImages: this.#sourceImages,
+        sourceFiles: this.#sourceFiles,
+        sourceVoiceTranscripts: this.#sourceVoiceTranscripts,
+        sourceVoiceAudio: this.#sourceVoiceAudio,
+        ordinaryText: this.#ordinaryText,
+        directMessages: this.#directMessages,
+        rateLimitRetryDelaysMs: this.#rateLimitRetryDelaysMs,
+        reportNativeObservation: record => this.#logger.info?.('[dsh-im:qq] native reply observation', record),
+        reportNativeFrame: record => this.#logger.info?.('[dsh-im:qq] native reply frame', record),
+      });
     }
     this.#bridge = this.#config.consumerMode === 'external-consumer' ? null : new QqHarnessBridge({
       bot,
@@ -505,29 +543,9 @@ export class QqRuntime {
       this.#logger.error?.(`[dsh-im:qq] bot ${this.#config.botId} connection stopped:`, extractConnectionEvidence(error).details);
     });
 
-    let timer;
-    try {
-      await Promise.race([
-        ready,
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(timeoutError()), this.#connectTimeoutMs);
-        }),
-      ]);
-      this.#status.ready = true;
-      this.#status.qqConnectionState = 'connected';
-      this.#status.lastCheckedAt = Date.now();
-      this.#status.lastConnectedAt = Date.now();
-      return this.status;
-    } catch (error) {
-      this.#status.ready = false;
-      this.#status.qqConnectionState = 'failed';
-      this.#status.error = this.#diagnostics.report(error, { operation: 'connection.monitor', botId: this.#config?.botId, automatic: true }).publicError;
-      this.#status.lastError = this.#status.error.message;
-      await this.stop();
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    await waitForConnectionOperation(() => ready, signal);
+    signal.throwIfAborted();
+    return this.status;
   }
 
   async stop() {
@@ -540,18 +558,26 @@ export class QqRuntime {
     this.#bridge = null;
     this.#externalBridge = null;
     this.#runTask = null;
-    try {
-      bot?.stop();
-    } catch (error) {
-      this.#logger.warn?.(`[dsh-im:qq] bot ${this.#config.botId} failed to stop cleanly:`, extractConnectionEvidence(error).details);
-    }
-    await Promise.race([
-      runTask?.catch(() => undefined) ?? Promise.resolve(),
-      new Promise((resolve) => setTimeout(resolve, 2_000)),
-    ]);
-    await bridge?.waitForIdle();
     this.#status.ready = false;
     this.#status.qqConnectionState = 'idle';
+    const stopBot = () => {
+      try {
+        bot?.stop();
+      } catch (error) {
+        this.#logger.warn?.(`[dsh-im:qq] bot ${this.#config.botId} failed to stop cleanly:`, extractConnectionEvidence(error).details);
+      }
+    };
+    stopBot();
+    if (runTask) {
+      // SDK 1.0.4 can start its token refresher after stop() if token prefetch was in flight.
+      const stopped = runTask.then(stopBot, stopBot);
+      if (!await finishWithin(stopped, RECEIVER_STOP_TIMEOUT_MS)) {
+        this.#logger.warn?.('[dsh-im:qq] receiver-stop-timeout', { botId: this.#config.botId, timeoutMs: RECEIVER_STOP_TIMEOUT_MS });
+      }
+    }
+    if (bridge && !await finishWithin(bridge.waitForIdle(), this.#drainTimeoutMs)) {
+      this.#logger.warn?.('[dsh-im:qq] receiver-drain-timeout', { botId: this.#config.botId, timeoutMs: this.#drainTimeoutMs });
+    }
     return this.status;
   }
 }
