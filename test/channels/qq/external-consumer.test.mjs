@@ -582,7 +582,37 @@ test('QQ fences source routes, pending canonical admission, native send uncertai
   assert.equal(fx.standaloneRuns(), 1);
 });
 
-test('QQ preserves definite native refusals, expiry and the five-reply budget without fallback sends', async t => {
+for (const [scope, age, allowed] of [
+  ['group', 30 * 60_000, true],
+  ...['c2c', 'group'].flatMap(scope => [
+    [scope, 60 * 60_000 - 1, true],
+    [scope, 60 * 60_000, false],
+    [scope, 60 * 60_000 + 1, false],
+  ]),
+]) {
+  test(`QQ checked passive reply: ${scope} at ${age} ms`, async t => {
+    const receivedAt = Date.parse('2026-11-17T10:00:00Z');
+    t.mock.timers.enable({ apis: ['Date'], now: receivedAt + age });
+    const bot = new PlatformBot();
+    const account = verifiedQqAccount('12345678', { id: 'native-bot-id' });
+    let route;
+    const consumer = new QqExternalConsumer({ bot, account, botId: 'qq_test',
+      directMessages: () => true,
+      accept: async event => { route = event.reply; return { accepted: true }; },
+    });
+    const group = mention({ timestamp: new Date(receivedAt).toISOString() });
+    const message = scope === 'c2c' ? { ...group, kind: 'c2c', rawEventType: 'C2C_MESSAGE_CREATE',
+      groupOpenid: undefined, replyTarget: { ...group.replyTarget, scope, targetId: group.senderId },
+    } : group;
+    await consumer.accept(message, new AbortController().signal);
+    assert.ok(route);
+    if (allowed) assert.deepEqual(consumer.qualify(route), route);
+    else assert.throws(() => consumer.qualify(route), { code: 'reply-window-expired' });
+    assert.deepEqual(bot.sent, []);
+  });
+}
+
+test('QQ preserves definite native refusals and the five-reply budget without fallback sends', async t => {
   const fx = await fixture(t);
   const fingerprint = (await fx.controller.describeDeliveryAccount(fx.botId)).account.fingerprint;
   const admitted = [];
@@ -608,10 +638,6 @@ test('QQ preserves definite native refusals, expiry and the five-reply budget wi
     // Only a rate-limited refusal is retried (twice, with backoff); nothing else falls back.
     assert.equal(fx.bot().sent.length, before + (code === 'reply-rate-limited' ? 3 : 1));
   }
-  const messageId = 'expired';
-  await fx.bot().deliver(mention({ messageId, timestamp: new Date(Date.now() - 300_001).toISOString(),
-    replyTarget: { ...mention().replyTarget, msgId: messageId } }));
-  await assert.rejects(() => fx.controller.qualifyReplyChecked(fx.botId, admitted.at(-1).reply, options), { code: 'reply-window-expired' });
   const fresh = 'five-replies';
   await fx.bot().deliver(mention({ messageId: fresh, replyTarget: { ...mention().replyTarget, msgId: fresh } }));
   fx.bot().sendText = PlatformBot.prototype.sendText;

@@ -7,6 +7,7 @@ import { checkedQqGenericFile, qqQuotedMessage } from './external-files.mjs';
 import { qqAttachmentLabel, qqReadableAttachments, qqSkippedAttachmentNotes } from './external-attachments.mjs';
 import { qqVoiceMessage } from './external-voice.mjs';
 import { qqExternalMentions } from './external-mentions.mjs';
+import { QQ_PASSIVE_REPLY_WINDOW_MS } from './passive-reply-window.mjs';
 
 export function qqRefusal(code) { return Object.assign(new Error(code), { code }); }
 
@@ -14,8 +15,6 @@ export function qqRefusal(code) { return Object.assign(new Error(code), { code }
 // after a short backoff; any other outcome is returned to the caller as is.
 const RATE_LIMIT_RETRY_DELAYS_MS = Object.freeze([1_000, 3_000]);
 const POST_QUEUE_WAIT_MS = 30_000;
-// QQ's passive reply rules: C2C replies stay open for 60 minutes and four replies, group replies for five and five.
-const PASSIVE_REPLY_WINDOW_MS = Object.freeze({ c2c: 60 * 60_000, group: 5 * 60_000 });
 const PASSIVE_REPLY_BUDGET = Object.freeze({ c2c: 4, group: 5 });
 
 function retryDelay(ms, signal) {
@@ -192,7 +191,7 @@ export class QqExternalConsumer {
     const source = this.#source(route, signal);
     const direct = source.event.conversation.kind === 'dm';
     if (!direct && !source.event.mentionedAccount) throw qqRefusal('capability-unavailable');
-    if (Date.now() - Date.parse(source.event.at) >= PASSIVE_REPLY_WINDOW_MS[direct ? 'c2c' : 'group'])
+    if (Date.now() - Date.parse(source.event.at) >= QQ_PASSIVE_REPLY_WINDOW_MS)
       throw qqRefusal('reply-window-expired');
     if (source.attempts >= PASSIVE_REPLY_BUDGET[direct ? 'c2c' : 'group']) throw qqRefusal('reply-limit-exceeded');
     return structuredClone(source.event.reply);

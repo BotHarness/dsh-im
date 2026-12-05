@@ -157,19 +157,25 @@ for (const channel of ['feishu', 'wecom', 'weixin', 'dingtalk', 'qq', ...Object.
   });
 }
 
-test('qq: a deferred result replies passively only while the QQ msg_id window is open', () => {
+for (const [scope, age, allowed] of [
+  ['group', 30 * 60_000, true],
+  ...['c2c', 'group'].flatMap(scope => [
+    [scope, 60 * 60_000 - 1, true],
+    [scope, 60 * 60_000, false],
+    [scope, 60 * 60_000 + 1, false],
+  ]),
+]) {
+  test(`qq: deferred passive reply: ${scope} at ${age} ms`, () => {
+    const receivedAt = Date.parse('2026-11-17T10:00:00Z');
+    const route = { scope, targetId: 'conversation' };
+    const target = { ...route, msgId: 'input', receivedAt };
+    assert.deepEqual(deferredDeliveryTarget(target, receivedAt + age),
+      allowed ? { ...route, msgId: 'input' } : route);
+  });
+}
+
+test('qq: a legacy deferred target without a msg_id stays proactive', () => {
   const receivedAt = Date.parse('2026-10-26T10:00:00Z');
-  const c2c = { scope: 'c2c', targetId: 'owner', msgId: 'input', receivedAt };
-  assert.deepEqual(deferredDeliveryTarget(c2c, receivedAt + 30 * 60_000),
-    { scope: 'c2c', targetId: 'owner', msgId: 'input' });
-  assert.deepEqual(deferredDeliveryTarget(c2c, receivedAt + 60 * 60_000),
-    { scope: 'c2c', targetId: 'owner' });
-  const group = { scope: 'group', targetId: 'group', msgId: 'input', receivedAt };
-  assert.deepEqual(deferredDeliveryTarget(group, receivedAt + 2 * 60_000),
-    { scope: 'group', targetId: 'group', msgId: 'input' });
-  assert.deepEqual(deferredDeliveryTarget(group, receivedAt + 5 * 60_000),
-    { scope: 'group', targetId: 'group' });
-  // Entries persisted before this change carry no msg_id and stay proactive.
   assert.deepEqual(deferredDeliveryTarget({ scope: 'c2c', targetId: 'owner' }, receivedAt),
     { scope: 'c2c', targetId: 'owner' });
 });
