@@ -13,6 +13,9 @@ This file records the notable changes in each dsh-im release. Its format follows
 
 ### Fixed / 修复
 
+- QQ 群消息的被动回复窗口从 5 分钟延长到 60 分钟。受校验回复和延迟交付都继续使用原消息 ID，群消息的 5 次回复上限不变（[BotHarness #6223](https://github.com/BotHarness/DeepSeekBot/issues/6223)）。
+  QQ group passive replies now stay open for 60 minutes instead of 5. Checked replies and deferred delivery keep using the original message ID within the window, and the five-reply group budget is unchanged ([BotHarness #6223](https://github.com/BotHarness/DeepSeekBot/issues/6223)).
+
 - 飞书执行审批卡支持可选的 `actions`（`allowed-once`、`rejected`），只显示查看者有权执行的按钮；没有拒绝权限的人不再看到「拒绝」按钮。不传时仍显示两个按钮（[BotHarness #5282](https://github.com/BotHarness/DeepSeekBot/issues/5282)）。
   Lark tool approval cards accept an optional `actions` list (`allowed-once`, `rejected`) and show only those buttons, so someone without reject permission no longer sees Reject. Without it, both buttons are shown as before ([BotHarness #5282](https://github.com/BotHarness/DeepSeekBot/issues/5282)).
 

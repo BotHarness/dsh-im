@@ -1,4 +1,5 @@
 import { createDeferredDeliveryCoordinator, deferredOutcomeText } from '../shared/deferred-delivery-coordinator.mjs';
+import { QQ_PASSIVE_REPLY_WINDOW_MS } from './passive-reply-window.mjs';
 import { runWorkspaceCommand } from '../shared/workspace-command.mjs';
 import { runCompactCommand } from '../shared/compact-command.mjs';
 import { isHistoryCommand, runHistoryCommand } from '../shared/history-command.mjs';
@@ -254,26 +255,20 @@ export function qqInboundMessage(message, { fetchImpl = fetch } = {}) {
   };
 }
 
-// QQ accepts passive replies to an inbound msg_id for a bounded window
-// (C2C 60 min, group 5 min). Proactive C2C/group sends are quota-limited and
-// are often refused, so a late result keeps the passive route while the
-// window is still open and only falls back to proactive delivery after it.
-const PASSIVE_REPLY_WINDOW_MS = Object.freeze({ c2c: 60 * 60_000, group: 5 * 60_000 });
-const PASSIVE_REPLY_MARGIN_MS = 30_000;
+const PASSIVE_REPLY_SCOPES = new Set(['c2c', 'group']);
 
 function deferredQqTarget(message, target, acceptedAt) {
   const route = { scope: target.scope, targetId: target.targetId };
   const msgId = nonEmptyString(target.msgId);
-  if (!msgId || !PASSIVE_REPLY_WINDOW_MS[target.scope]) return route;
+  if (!msgId || !PASSIVE_REPLY_SCOPES.has(target.scope)) return route;
   const sentAt = Date.parse(message?.timestamp ?? '');
   return { ...route, msgId, receivedAt: Number.isFinite(sentAt) ? Math.min(sentAt, acceptedAt) : acceptedAt };
 }
 
 export function deferredDeliveryTarget(target, now = Date.now()) {
   const route = { scope: target?.scope, targetId: target?.targetId };
-  const window = PASSIVE_REPLY_WINDOW_MS[target?.scope];
-  if (!nonEmptyString(target?.msgId) || !window || !Number.isFinite(target?.receivedAt)) return route;
-  return now - target.receivedAt < window - PASSIVE_REPLY_MARGIN_MS ? { ...route, msgId: target.msgId } : route;
+  if (!nonEmptyString(target?.msgId) || !PASSIVE_REPLY_SCOPES.has(target.scope) || !Number.isFinite(target.receivedAt)) return route;
+  return now - target.receivedAt < QQ_PASSIVE_REPLY_WINDOW_MS ? { ...route, msgId: target.msgId } : route;
 }
 
 function nonEmptyString(value) {
