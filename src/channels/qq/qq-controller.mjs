@@ -8,6 +8,7 @@ import { deriveQqBotIdentity, maskQqAppId } from './config-store.mjs';
 import { publicQqStateError } from './state-error.mjs';
 import { ExclusiveInboundConsumers } from '../shared/exclusive-inbound-consumers.mjs';
 import { qqRefusal } from './external-consumer.mjs';
+import { waitForConnectionOperation } from './connection-operation.mjs';
 
 const ACTIVE_ATTEMPT_STATES = new Set(['starting', 'pending', 'refreshing', 'connecting']);
 const TERMINAL_ATTEMPT_STATES = new Set(['connected', 'failed', 'cancelled']);
@@ -90,20 +91,24 @@ export class QqController {
     return this.#diagnostics.report(error, { reuse: true, stage, publicError: { code, message } }).publicError;
   }
 
-  async initialize() {
+  async initialize({ signal } = {}) {
     if (this.#closed) return this.status();
     for (const config of this.#configStore.list()) {
+      signal?.throwIfAborted();
+      // A periodic check must not queue behind a transition that already owns the bot.
+      if (signal && this.#transitions.has(config.botId)) continue;
       await this.#withBotTransition(config.botId, async () => {
         if (this.#closed || this.#runtimes.get(config.botId)?.status?.ready) return;
         try {
-          const appSecret = await this.#resolveSecret(config.secretRef);
+          const appSecret = await waitForConnectionOperation(() => this.#resolveSecret(config.secretRef), signal);
           if (!appSecret) {
             this.#errors.set(config.botId, safeError('missing-secret', t('QQ 机器人凭据缺失，请移除后重新扫码。')));
             return;
           }
-          await this.#startRuntime(config, appSecret);
+          await this.#startRuntime(config, appSecret, signal);
           this.#errors.delete(config.botId);
         } catch (error) {
+          signal?.throwIfAborted();
           this.#errors.set(config.botId, this.#diagnostics.report(error, { reuse: true, publicError: connectionError(error, t('QQ 连接未就绪，插件会自动重试。')) , stage: 'connection.start' }).publicError);
 
         } finally {
@@ -557,11 +562,12 @@ export class QqController {
     });
   }
 
-  async #startRuntime(config, appSecret) {
+  async #startRuntime(config, appSecret, signal) {
     if (this.#closed) throw new Error('QQ controller is closed');
     await this.#stopRuntime(config.botId);
+    signal?.throwIfAborted();
     if (this.#closed) throw new Error('QQ controller is closed');
-    const runtime = await atConnectionStage('runtime.prepare', () => this.#createRuntime({ botId: config.botId, config, appSecret,
+    const runtime = await atConnectionStage('runtime.prepare', () => waitForConnectionOperation(() => this.#createRuntime({ botId: config.botId, config, appSecret,
       ...(config.consumerMode === 'external-consumer' ? {
         externalConsumer: (event, signal) => this.#inboundConsumers.accept(config.botId, event, signal),
         sourceImages: () => this.#inboundConsumers.acceptsImages(config.botId),
@@ -571,13 +577,14 @@ export class QqController {
         ordinaryText: () => this.#inboundConsumers.acceptsOrdinary(config.botId),
         directMessages: () => this.#inboundConsumers.acceptsDirect(config.botId),
       } : {}),
-    }));
+    }), signal));
+    signal?.throwIfAborted();
     if (!runtime || typeof runtime.start !== 'function' || typeof runtime.stop !== 'function') {
       throw new TypeError('createRuntime returned an invalid QQ runtime');
     }
     this.#runtimes.set(config.botId, runtime);
     try {
-      await runtime.start();
+      await runtime.start(signal);
     } catch (error) {
       await runtime.stop().catch(() => undefined);
       this.#runtimes.delete(config.botId);

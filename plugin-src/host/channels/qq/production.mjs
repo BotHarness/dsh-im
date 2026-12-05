@@ -169,7 +169,7 @@ export async function createProductionController(ctx, config = {}, internals = {
     modelCatalog,
   });
   const supervisor = createSupervisor({
-    controller,
+    controller: coreController,
     harness,
     logger,
     retryDelaysMs: config.retryDelaysMs,
