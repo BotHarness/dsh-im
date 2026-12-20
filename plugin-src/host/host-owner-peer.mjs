@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { hostRoot } from './host-root.mjs';
 const peers = new WeakMap();
 
 /**
@@ -9,7 +10,7 @@ const peers = new WeakMap();
  * before 0.2.1 ignore the field.
  */
 export function hostOwnerPeer(ctx) {
-  const scope = ctx?.root ?? ctx;
+  const scope = hostRoot(ctx);
   const current = peers.get(scope);
   if (current && !current.signal.aborted) return current;
   const controller = new AbortController();
