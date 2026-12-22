@@ -7,7 +7,7 @@ import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { deriveQqBotIdentity, maskQqAppId } from './config-store.mjs';
 import { publicQqStateError } from './state-error.mjs';
 import { ExclusiveInboundConsumers } from '../shared/exclusive-inbound-consumers.mjs';
-import { qqRefusal } from './external-consumer.mjs';
+import { qqRefusal, QqSourceRecords } from './external-consumer.mjs';
 import { waitForConnectionOperation } from './connection-operation.mjs';
 
 const ACTIVE_ATTEMPT_STATES = new Set(['starting', 'pending', 'refreshing', 'connecting']);
@@ -56,6 +56,7 @@ export class QqController {
   #revision = 0;
   #closed = false;
   #inboundConsumers = new ExclusiveInboundConsumers();
+  #sourceRecords = new Map();
 
   constructor({
     qrAuth,
@@ -415,6 +416,7 @@ export class QqController {
           throw new Error('Unable to remove the QQ bot safely.', { cause: error });
         }
       }
+      this.#sourceRecords.delete(botId);
       await this.#deleteState({ botId, config }).catch(error => { warnings.push(this.#diagnostics.report(error, { reuse: true, operation: 'bot.delete', stage: 'state.cleanup', resource: 'account-state', warning: true, publicError: { code: 'cleanup-failed', message: '账号已移除，但本地状态清理失败。' } }).publicError); });
       this.#errors.delete(botId);
       this.#touch();
@@ -546,6 +548,7 @@ export class QqController {
           else {
             const removed = await atConnectionStage('account.remove', () => this.#configStore.remove(identity.botId), 'account-config').catch(() => null);
             if (removed) {
+              this.#sourceRecords.delete(identity.botId);
               await this.#deleteState({ botId: identity.botId, config }).catch((cleanupError) => {
                 this.#logger.warn?.('[dsh-im:qq] cancelled bot state cleanup failed:', extractConnectionEvidence(cleanupError).details);
               });
@@ -576,6 +579,7 @@ export class QqController {
         sourceVoiceAudio: () => this.#inboundConsumers.acceptsVoiceAudio(config.botId),
         ordinaryText: () => this.#inboundConsumers.acceptsOrdinary(config.botId),
         directMessages: () => this.#inboundConsumers.acceptsDirect(config.botId),
+        sourceRecords: this.#sourceRecordsFor(config.botId),
       } : {}),
     }), signal));
     signal?.throwIfAborted();
@@ -590,6 +594,12 @@ export class QqController {
       this.#runtimes.delete(config.botId);
       throw error;
     }
+  }
+
+  #sourceRecordsFor(botId) {
+    let records = this.#sourceRecords.get(botId);
+    if (!records) this.#sourceRecords.set(botId, records = new QqSourceRecords());
+    return records;
   }
 
   async #stopRuntime(botId) {

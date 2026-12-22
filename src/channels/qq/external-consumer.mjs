@@ -107,6 +107,26 @@ function withReadableAttachments(message, options) {
   return { ...message, content, attachments: readable.length ? readable : undefined };
 }
 
+/**
+ * Source records of one Bot, kept while its receiver is replaced. They stay in
+ * this process and never pass to another verified account.
+ */
+export class QqSourceRecords {
+  #fingerprint;
+  #records = new Map();
+  /** The live records for a new receiver, without those QQ no longer accepts replies to. */
+  forAccount(fingerprint) {
+    if (this.#fingerprint !== fingerprint) {
+      this.#fingerprint = fingerprint;
+      this.#records = new Map();
+    }
+    for (const [messageId, source] of this.#records) {
+      if (Date.now() - Date.parse(source.event.at) >= QQ_PASSIVE_REPLY_WINDOW_MS) this.#records.delete(messageId);
+    }
+    return this.#records;
+  }
+}
+
 /** Bounded, process-local source proof, never a second durable Inbox or history. */
 export class QqExternalConsumer {
   #bot;
@@ -121,10 +141,13 @@ export class QqExternalConsumer {
   #ordinaryText;
   #directMessages;
   #rateLimitRetryDelaysMs;
-  #sources = new Map();
+  #sources;
+  // Records admitted by an earlier receiver; QQ may redeliver those messages to this one.
+  #inherited;
   #posts = new Map();
-  constructor({ bot, account, botId, accept, sourceImages = () => false, sourceFiles = () => false, sourceVoiceTranscripts = () => false, sourceVoiceAudio = () => false, ordinaryText = () => false, directMessages = () => false, reportNativeObservation = () => {}, reportNativeFrame, nativeUser, rateLimitRetryDelaysMs = RATE_LIMIT_RETRY_DELAYS_MS }) {
+  constructor({ bot, account, botId, accept, sourceImages = () => false, sourceFiles = () => false, sourceVoiceTranscripts = () => false, sourceVoiceAudio = () => false, ordinaryText = () => false, directMessages = () => false, sources = new Map(), reportNativeObservation = () => {}, reportNativeFrame, nativeUser, rateLimitRetryDelaysMs = RATE_LIMIT_RETRY_DELAYS_MS }) {
     this.#rateLimitRetryDelaysMs = rateLimitRetryDelaysMs;
+    this.#sources = sources; this.#inherited = new Set(sources.keys());
     this.#bot = bot; this.#account = account; this.#botId = botId; this.#accept = accept;
     this.#observations = new QqNativeReplyObservations({ account, report: reportNativeObservation,
       reportFrame: reportNativeFrame, nativeUser });
@@ -170,10 +193,13 @@ export class QqExternalConsumer {
     if (!event) return;
     signal.throwIfAborted();
     const prior = this.#sources.get(event.messageId);
-    if (prior && JSON.stringify(prior.event) !== JSON.stringify(event)) throw qqRefusal('stale-route');
+    const changed = prior && JSON.stringify(prior.event) !== JSON.stringify(event);
+    if (changed && !(this.#inherited.has(event.messageId)
+      && JSON.stringify(prior.event.reply) === JSON.stringify(event.reply))) throw qqRefusal('stale-route');
     // Consumer-owned objects never become the Provider's source authority.
-    if (!prior) this.#sources.set(event.messageId, { event: structuredClone(event),
-      ...(media ? { files: structuredClone(media.files) } : {}), attempts: 0 });
+    if (!prior || changed) this.#sources.set(event.messageId, { event: structuredClone(event),
+      ...(media ? { files: structuredClone(media.files) } : {}), attempts: prior?.attempts ?? 0 });
+    this.#inherited.delete(event.messageId);
     while (this.#sources.size > 2000) this.#sources.delete(this.#sources.keys().next().value);
     // The external consumer acknowledges only after canonical ingestion commits.
     return this.#accept(event, signal);

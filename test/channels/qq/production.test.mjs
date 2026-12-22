@@ -10,7 +10,7 @@ import { QqConfigStore, deriveQqBotIdentity } from '../../../src/channels/qq/con
 import { QqRuntime } from '../../../src/channels/qq/qq-runtime.mjs';
 import { createDeliveryService } from '../../../plugin-src/host/delivery-service.mjs';
 
-test('QQ production carries ordinary-text opt-in into its actual Runtime', async t => {
+test('QQ production carries ordinary-text opt-in and reply sources into its actual Runtime', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'dsh-qq-production-ordinary-'));
   let production;
   t.after(async () => { await production?.close(); await rm(dataDir, { recursive: true, force: true }); });
@@ -58,6 +58,17 @@ test('QQ production carries ordinary-text opt-in into its actual Runtime', async
   assert.equal(admitted.length, 1);
   assert.equal(admitted[0].mentionedAccount, false);
   assert.equal(admitted[0].text, 'The group chose the blue plan.');
+
+  await bot.deliver({ kind: 'group', rawEventType: 'GROUP_AT_MESSAGE_CREATE', msgType: 0,
+    messageId: 'production-mention', senderId: 'app-scoped-member', groupOpenid: 'app-scoped-group',
+    content: 'hello', timestamp: new Date().toISOString(),
+    replyTarget: { scope: 'group', targetId: 'app-scoped-group', msgId: 'production-mention' } });
+  const dropped = bot;
+  bot.emit('error', new Error('fixture network drop'));
+  await production.controller.initialize({ signal: AbortSignal.timeout(5_000) });
+  assert.notEqual(bot, dropped);
+  await production.controller.qualifyReplyChecked(identity.botId, admitted[1].reply,
+    { expectedFingerprint: account.account.fingerprint });
 });
 
 test('QQ production has no per-bot result-file Gate', async (t) => {
