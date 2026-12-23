@@ -1,3 +1,4 @@
+import { hostRoot } from './host-root.mjs';
 import { apply as applyDingtalk } from './channels/dingtalk/index.mjs';
 import { apply as applyDiscord } from './channels/discord/index.mjs';
 import { apply as applyOffice } from './channels/office/index.mjs';
@@ -230,7 +231,7 @@ export function createImHostPlugin(internals = {}) {
       try {
         startSessionSync(ctx, deliveryService, {
           logger,
-          inputScope: ctx.root ?? ctx,
+          inputScope: hostRoot(ctx),
         });
       } catch (error) {
         logger.error?.('[dsh-im] failed to activate Session sync; continuing with channels', error);

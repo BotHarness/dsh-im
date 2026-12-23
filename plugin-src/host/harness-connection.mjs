@@ -1,3 +1,4 @@
+import { hostRoot } from './host-root.mjs';
 import { modernHarnessApi } from './modern-harness-api.mjs';
 
 function optionalService(ctx, name) {
@@ -15,6 +16,6 @@ export function harnessConnection(ctx, config = {}) {
     apiProxy,
     // Cordis child contexts share one root; different Hosts must not share
     // ownership of pending questions and approvals.
-    interactionScope: ctx.root ?? ctx,
+    interactionScope: hostRoot(ctx),
   };
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { harnessConnection } from '../plugin-src/host/harness-connection.mjs';
+import { hostOwnerPeer } from '../plugin-src/host/host-owner-peer.mjs';
 import { inject as hostInject } from '../plugin-src/host/index.mjs';
 import { toPosixPath } from './support/filesystem.mjs';
 
@@ -106,6 +107,27 @@ async function assembledHarness(channel, ctx, config = {}) {
     await production.close();
   }
 }
+
+test('QQ and WeChat share one Host scope on Cordis with symbol-only root access', async () => {
+  const root = {};
+  const context = (scope) => ({
+    [Symbol.for('cordis.root')]: scope,
+    get root() { throw new Error('cannot get property "root" without inject'); },
+    credentials: {},
+    typertGateway: { async invoke() {}, async stream() {} },
+  });
+  const qq = context(root);
+  const weixin = context(root);
+  const other = context({});
+  const first = await assembledHarness('qq', qq);
+  const second = await assembledHarness('weixin', weixin);
+  assert.equal(first.interactionScope, root);
+  assert.equal(second.interactionScope, root);
+  assert.equal(first.apiProxy, second.apiProxy);
+  assert.notEqual(first.apiProxy, harnessConnection(other).apiProxy);
+  assert.equal(hostOwnerPeer(qq), hostOwnerPeer(weixin));
+  assert.notEqual(hostOwnerPeer(qq), hostOwnerPeer(other));
+});
 
 for (const channel of [...IM_CHANNELS, 'office']) {
   test(`${channel} production uses its Host apiProxy with no webServer or listening port`, async () => {

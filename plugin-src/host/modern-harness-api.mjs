@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { hostRoot } from './host-root.mjs';
 import { hasActiveHarnessInteractionOwner } from '../../src/channels/shared/harness-client.mjs';
 import { hostOwnerPeer } from './host-owner-peer.mjs';
 
@@ -723,7 +724,7 @@ class ModernHarnessApi {
 
 /** Create one modern compatibility API per Cordis Host root. */
 export function modernHarnessApi(ctx) {
-  const scope = ctx?.root ?? ctx;
+  const scope = hostRoot(ctx);
   if (!scope || !['object', 'function'].includes(typeof scope)) {
     throw new TypeError('dsh-im requires a Cordis Host context');
   }
