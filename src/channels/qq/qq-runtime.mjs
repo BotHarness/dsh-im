@@ -9,7 +9,7 @@ import {
 import { t } from '../shared/i18n.mjs';
 import { evaluateInboundAccess } from '../shared/inbound-access.mjs';
 import { createQqBridgeStatus, QqHarnessBridge } from './qq-bridge.mjs';
-import { QqExternalConsumer, qqRefusal, verifiedQqAccount } from './external-consumer.mjs';
+import { QqExternalConsumer, qqRefusal, QqSourceRecords, verifiedQqAccount } from './external-consumer.mjs';
 import { postQqText } from './external-post.mjs';
 import { QqNativeGatewayDiagnostics } from './native-gateway-diagnostics.mjs';
 import { QqNativeTransportDiagnostics } from './native-transport-diagnostics.mjs';
@@ -76,6 +76,7 @@ export class QqRuntime {
   #sourceVoiceAudio;
   #ordinaryText;
   #directMessages;
+  #sourceRecords;
   #rateLimitRetryDelaysMs;
   #externalBridge = null;
 
@@ -96,6 +97,7 @@ export class QqRuntime {
     sourceImages = () => false,
     sourceFiles = () => false,
     sourceVoiceTranscripts = () => false, sourceVoiceAudio = () => false, ordinaryText = () => false, directMessages = () => false,
+    sourceRecords = new QqSourceRecords(),
     rateLimitRetryDelaysMs,
   }) {
     if (!config || !appSecret || !harness || !state) {
@@ -120,6 +122,7 @@ export class QqRuntime {
     this.#sourceVoiceAudio = sourceVoiceAudio;
     this.#ordinaryText = ordinaryText;
     this.#directMessages = directMessages;
+    this.#sourceRecords = sourceRecords;
     this.#rateLimitRetryDelaysMs = rateLimitRetryDelaysMs;
   }
 
@@ -388,6 +391,7 @@ export class QqRuntime {
         sourceVoiceAudio: this.#sourceVoiceAudio,
         ordinaryText: this.#ordinaryText,
         directMessages: this.#directMessages,
+        sources: this.#sourceRecords.forAccount(account.fingerprint),
         rateLimitRetryDelaysMs: this.#rateLimitRetryDelaysMs,
         reportNativeObservation: record => this.#logger.info?.('[dsh-im:qq] native reply observation', record),
         reportNativeFrame: record => this.#logger.info?.('[dsh-im:qq] native reply frame', record),
